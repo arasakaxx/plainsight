@@ -50,4 +50,5 @@ setsid ./$new </dev/null >/dev/null 2>&1 & echo \$! >last; setsid nc -l -p $port
     echo "$image: $same of $rounds, $(tail -1 "$at.before.compared"); the machine did not answer $silent times" | tee -a "$out/result"
     { vx machine stop "$machine" --force --wait; vx machine remove "$machine" --disks boot; } >/dev/null 2>&1
 done
+python3 "$here/between.py" "$out"
 echo KNOWNDONE

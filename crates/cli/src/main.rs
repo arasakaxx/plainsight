@@ -174,10 +174,18 @@ fn capture(machine: &str, options: &Options) -> Result<bool> {
     let point = point["id"].as_str().ok_or_else(|| Error::Source("vx machine capture named no point".into()))?.to_owned();
     // The layer that was the machine's own is the point's now, on top of
     // those under it; anything else means more happened than this capture.
-    let layers = match (before, broker::layers()?.remove(&machine.id)) {
-        (Some(before), Some(after)) if after.under.split_last() == Some((&before.own, &before.under)) => Some(after.under),
-        _ => None,
-    };
+    // The worker writes its record a moment after the capture has answered.
+    let mut layers = None;
+    for _ in 0..20 {
+        let after = broker::layers()?.remove(&machine.id);
+        if let (Some(before), Some(after)) = (&before, after)
+            && after.under.split_last() == Some((&before.own, &before.under))
+        {
+            layers = Some(after.under);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let manifest = Manifest { plainsight: 1, point, machine: machine.id, machine_name: machine.name, taken, layers, how, snapshot };
     let path = manifest.keep(!options.no_label)?;
     printing();
@@ -292,7 +300,7 @@ fn family(of: &str, options: &Options) -> Result<bool> {
                 pages.known_already,
                 if how.looked_for { "looked for" } else { "where the family has it" }
             ),
-            None => println!("      read whole, {} pages: it was captured, hibernated or moved since; held still for {held:.0} ms", how.pages_read),
+            None => println!("      read whole, {} pages, as it was captured, hibernated or moved since; held still for {held:.0} ms", how.pages_read),
         }
     }
     let looked = answers.iter().filter(|answer| answer.how.as_ref().is_some_and(|how| how.looked_for)).count();

@@ -155,14 +155,15 @@ impl Live {
 }
 
 impl Live {
-    /// The runs of pages in the machine's own layer, when the record and the
-    /// host module agree on which layer that is.
-    pub fn own(&mut self, layers: &Layers) -> Result<Vec<(u64, u64)>> {
+    /// The runs of pages in the machine's own layer; none when the record and
+    /// the host module disagree on which layer that is, as they do for a
+    /// moment after a capture.
+    pub fn own(&mut self, layers: &Layers) -> Result<Option<Vec<(u64, u64)>>> {
         let region = &self.0.regions[0];
         if (&region.name, &region.own) != (&layers.region, &layers.own) {
-            return Err(Error::Source("the worker's record and the host module disagree on the machine's own layer".into()));
+            return Ok(None);
         }
-        self.0.holds(0)
+        self.0.holds(0).map(Some)
     }
 }
 

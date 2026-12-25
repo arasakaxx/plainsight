@@ -164,11 +164,14 @@ pub struct Family {
 }
 
 impl Family {
-    /// Reads one member. `layers` was the record's word on it before it was
-    /// held still; it is asked for again afterwards by the caller.
+    /// Reads one member. `layers` is the record's word on it from before it
+    /// was held still. When that is not so any more it is read whole, since
+    /// which pages are the family's cannot be told.
     pub fn read(&mut self, machine: &Machine, layers: &Layers) -> Result<(Snapshot, How)> {
         let OpenedLive { mut source, held, since, state } = open_machine(machine, false)?;
-        let own = source.own(layers)?;
+        let Some(own) = source.own(layers)? else {
+            return read(Opened { source: Box::new(source), held, since, state }, None, None);
+        };
         let own_layer = own.iter().map(|(_, size)| size / 4096).sum();
         let (member, counts): (_, Rc<Counts>) = Member::new(Box::new(source), own, self.shared.clone());
         let (snapshot, mut how) = read(Opened { source: Box::new(member), held, since, state }, self.kernel_at, None)?;
