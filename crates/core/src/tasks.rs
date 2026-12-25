@@ -211,21 +211,15 @@ pub fn processes(kernel: &Kernel, doubts: &mut Vec<String>) -> Result<Vec<Proces
 /// The ids of all processes by the kernel's other account of them, the table
 /// from ids to tasks, which it changes together with the list.
 pub fn by_id(kernel: &Kernel) -> Result<BTreeSet<u32>> {
-    /// 64 bits of ids at 6 bits a level.
-    const MOST_NODES: usize = 11;
     let idr = kernel.symbol("init_pid_ns")?.wrapping_add(kernel.field("pid_namespace", "idr")?);
     let head = idr.wrapping_add(kernel.field("idr", "idr_rt")?).wrapping_add(kernel.field("xarray", "xa_head")?);
     let slots = kernel.field("xa_node", "slots")?;
     // That of a process: the second of the kinds a task can have an id by.
     let first = kernel.field("pid", "tasks")?.wrapping_add(kernel.size("hlist_head")?);
     let mut all = BTreeSet::new();
-    let mut open = vec![(kernel.u64(head)?, 0)];
-    let mut seen = 0;
-    while let Some((entry, depth)) = open.pop() {
-        seen += 1;
-        if seen > MOST_TASKS || depth > MOST_NODES {
-            return Err(Error::Invalid("the table of ids does not end".into()));
-        }
+    let mut open = vec![kernel.u64(head)?];
+    let mut nodes = HashSet::new();
+    while let Some(entry) = open.pop() {
         if entry == 0 {
             continue;
         }
@@ -233,8 +227,12 @@ pub fn by_id(kernel: &Kernel) -> Result<BTreeSet<u32>> {
             if entry <= 4096 {
                 return Err(Error::Invalid("the table of ids is being changed".into()));
             }
+            // A tree has each node once, so this ends, whatever is written there.
+            if !nodes.insert(entry) || nodes.len() > MOST_TASKS {
+                return Err(Error::Invalid("the table of ids leads back into itself".into()));
+            }
             let node: [u8; 512] = kernel.bytes((entry - 2).wrapping_add(slots))?;
-            open.extend(node.as_chunks().0.iter().map(|slot| (u64::from_le_bytes(*slot), depth + 1)));
+            open.extend(node.as_chunks().0.iter().map(|slot| u64::from_le_bytes(*slot)));
             continue;
         }
         // An id can be given out and have no process, or none any more.
@@ -350,16 +348,19 @@ mod tests {
     fn profile() -> Profile {
         Profile::parse(
             r#"{"banner": "", "image_sha256": "", "source": "made up for tests",
-            "symbols": {"init_task": "0xffff888000002000"},
+            "symbols": {"init_task": "0xffff888000002000", "init_pid_ns": "0xffff88800000c000"},
             "types": {
               "task_struct": {"size": 1024, "fields": {"__state": 0, "exit_state": 4, "flags": 8, "pid": 12, "tgid": 16, "tasks": 24, "start_boottime": 0,
                 "real_parent": 40, "thread_pid": 48, "real_cred": 56, "signal": 64, "thread_node": 72, "comm": 88, "mm": 104}},
               "mm_struct": {"size": 40, "fields": {"pgd": 0, "arg_start": 8, "arg_end": 16, "env_end": 24}},
               "signal_struct": {"size": 16, "fields": {"thread_head": 0}},
               "cred": {"size": 8, "fields": {"uid": 0}},
-              "pid": {"size": 64, "fields": {"level": 0, "numbers": 8}},
+              "pid": {"size": 64, "fields": {"level": 0, "numbers": 8, "tasks": 64}},
+              "hlist_head": {"size": 8, "fields": {"first": 0}},
+              "idr": {"size": 16, "fields": {"idr_rt": 0}}, "xarray": {"size": 16, "fields": {"xa_head": 8}},
+              "xa_node": {"size": 576, "fields": {"shift": 0, "slots": 40}},
               "upid": {"size": 16, "fields": {"nr": 0, "ns": 8}},
-              "pid_namespace": {"size": 8, "fields": {"ns": 0}},
+              "pid_namespace": {"size": 32, "fields": {"ns": 0, "idr": 16}},
               "ns_common": {"size": 8, "fields": {"inum": 0}}}}"#,
         )
         .unwrap()
@@ -430,6 +431,31 @@ mod tests {
 
     /// Held still between the two writes of a removal, or the four of an
     /// addition, the list is broken one way only.
+    #[test]
+    fn the_table_of_ids_gives_the_same_processes() {
+        const NODES: u64 = 0xd000;
+        let mut bytes = machine(5);
+        // Its head is a node of two levels: the ids from 1 in the first node
+        // below, one more in the second, and one that no process has.
+        put(&mut bytes, 0xc000 + 24, DIRECT + NODES + 2);
+        put(&mut bytes, NODES + 40, DIRECT + NODES + 0x400 + 2);
+        put(&mut bytes, NODES + 48, DIRECT + NODES + 0x800 + 2);
+        for n in 1..5 {
+            let pid = TASK + n * EACH + 0x100;
+            put(&mut bytes, pid + 64 + 8, DIRECT + TASK + n * EACH);
+            put(&mut bytes, NODES + if n < 4 { 0x400 } else { 0x800 } + 40 + n * 8, DIRECT + pid);
+        }
+        put(&mut bytes, NODES + 0x400 + 40 + 20 * 8, DIRECT + 0xf000);
+        let ids = |bytes: Vec<u8>| {
+            let memory = Memory::new(Box::new(Flat::new(Cursor::new(bytes)).unwrap()), 1000);
+            by_id(&Kernel::new(&memory, &profile(), 0, Levels::Four, 0, 0, DIRECT, 0))
+        };
+        assert_eq!(ids(bytes.clone()), Ok(BTreeSet::from([1, 2, 3, 4])));
+        // A table that leads back into itself ends.
+        put(&mut bytes, NODES + 0x400 + 40, DIRECT + NODES + 2);
+        assert!(ids(bytes).is_err());
+    }
+
     fn with_command(from: u64, to: u64, environment: u64, text: &[u8]) -> Command {
         let mut bytes = machine(3);
         let at = TASK + EACH;

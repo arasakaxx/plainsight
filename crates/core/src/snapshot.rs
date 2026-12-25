@@ -65,15 +65,21 @@ impl Snapshot {
     ///
     /// When no reading could be made at all.
     pub fn settle(kernel: &Kernel, most: Duration) -> Result<(Self, Walks)> {
+        Self::until_same(most, || {
+            kernel.refresh()?;
+            Self::take(kernel)
+        })
+    }
+
+    fn until_same(most: Duration, mut read: impl FnMut() -> Result<Self>) -> Result<(Self, Walks)> {
         let began = Instant::now();
         let mut said = Walks::default();
         let mut held: Option<Self> = None;
         let mut before: Option<Self> = None;
         let mut last = None;
         while said.walks < 2 || began.elapsed() < most {
-            kernel.refresh()?;
             said.walks += 1;
-            let now = match Self::take(kernel) {
+            let now = match read() {
                 Ok(now) => now,
                 Err(error @ (Error::Budget { .. } | Error::Source(_) | Error::Profile(_))) => return Err(error),
                 Err(error) => {
@@ -187,6 +193,43 @@ mod tests {
 
     fn process(pid: u32, started: u64, name: &str) -> Process {
         Process { pid, inner_pid: pid, depth: 0, namespace: 0, parent: 1, uid: 0, state: State::Sleeping, kernel_thread: name.starts_with('k'), started, name: name.into(), command: Default::default(), threads: Vec::new(), task: 0 }
+    }
+
+    /// What `until_same` makes of these readings, the last again and again.
+    fn settled(readings: Vec<Result<Snapshot>>) -> Result<(Snapshot, Walks)> {
+        let mut readings = readings.into_iter().peekable();
+        Snapshot::until_same(Duration::from_millis(5), || {
+            std::thread::sleep(Duration::from_millis(1));
+            let now = readings.next().unwrap();
+            if readings.peek().is_some() { now } else { Err(Error::Source("no more were made".into())) }
+        })
+    }
+
+    #[test]
+    fn a_running_machine_is_vouched_for_only_when_two_readings_in_a_row_agree() {
+        let of = |pid: u32| Ok(Snapshot { processes: vec![process(1, 0, "init"), process(pid, 1, "sh")], ..Snapshot::default() });
+        let doubtful = || Ok(Snapshot { doubts: vec!["torn".into()], ..of(2).unwrap() });
+        let torn = || Err(Error::Invalid("torn".into()));
+        // The state alone may differ.
+        let mut ran = of(3).unwrap();
+        ran.processes[1].state = State::Running;
+        let (now, walks) = settled(vec![of(2), of(3), Ok(ran), of(9)]).unwrap();
+        assert_eq!((now.processes[1].pid, walks), (3, Walks { walks: 3, in_doubt: 0, agreed: true }));
+        // A reading in doubt between two that agree parts them.
+        let (now, walks) = settled(vec![of(2), doubtful(), of(2), torn(), of(2), of(2), of(9)]).unwrap();
+        assert_eq!((now.doubts.len(), walks), (0, Walks { walks: 6, in_doubt: 2, agreed: true }));
+        // One that never settles gives the last that held, and says so.
+        let mut n = 0;
+        let (now, walks) = Snapshot::until_same(Duration::from_millis(5), || {
+            std::thread::sleep(Duration::from_millis(1));
+            n += 1;
+            if n % 2 == 0 { doubtful() } else { of(n + 10) }
+        })
+        .unwrap();
+        assert!(!walks.agreed && now.processes[1].pid > 10);
+        assert_eq!(now.doubts.len(), 1, "{:?}", now.doubts);
+        // One of which nothing could be read is an error.
+        assert!(Snapshot::until_same(Duration::from_millis(2), torn).is_err());
     }
 
     #[test]
