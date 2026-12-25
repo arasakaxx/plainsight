@@ -1,0 +1,8 @@
+#!/bin/sh
+# A stand-in for vx: one machine that has a guest service, and one point.
+echo "$*" >> "$STUB/calls"
+case "$1 $2" in
+"machine list") echo '{"machines":[{"id":"mch_00000000000000000001","name":"served","phase":"running","inside":{"services":["try-echo"]}}]}' ;;
+"point get") cat "$STUB/point.json" ;;
+*) echo '{}' ;;
+esac

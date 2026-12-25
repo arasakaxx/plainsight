@@ -110,6 +110,13 @@ fn run() -> Result<bool> {
     }
 }
 
+/// From here on a reader that goes away, such as `head`, just ends this. Not
+/// before: a machine may be held still until then.
+fn printing() {
+    // SAFETY: it sets the signal back to what it is for any program.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+}
+
 fn json(answer: &impl Serialize) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(answer).map_err(|error| Error::Source(error.to_string()))?);
     Ok(())
@@ -123,6 +130,7 @@ fn list(what: &str, machine: &str, options: &Options) -> Result<bool> {
         snapshot: &'a Snapshot,
     }
     let (snapshot, how) = read(open(machine, options.live)?, None, options.keep.as_deref())?;
+    printing();
     if options.json {
         json(&Answer { how: &how, snapshot: &snapshot })?;
     } else {
@@ -172,6 +180,7 @@ fn capture(machine: &str, options: &Options) -> Result<bool> {
     };
     let manifest = Manifest { plainsight: 1, point, machine: machine.id, machine_name: machine.name, taken, layers, how, snapshot };
     let path = manifest.keep(!options.no_label)?;
+    printing();
     if options.json {
         json(&manifest)?;
     } else {
@@ -193,6 +202,7 @@ fn capture(machine: &str, options: &Options) -> Result<bool> {
 
 fn show(point: &str, options: &Options) -> Result<bool> {
     let manifest = Manifest::of(point)?;
+    printing();
     if options.json {
         json(&manifest)?;
     } else {
@@ -257,6 +267,7 @@ fn family(of: &str, options: &Options) -> Result<bool> {
         answers.push(answer(machine, read, point.as_ref()));
     }
     let well = answers.iter().all(|answer| answer.failed.is_none() && answer.snapshot.as_ref().is_some_and(|snapshot| snapshot.doubts.is_empty()));
+    printing();
     if options.json {
         json(&answers)?;
         return Ok(well);
