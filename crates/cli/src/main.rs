@@ -26,6 +26,12 @@ usage: plainsight ps MACHINE [--live] [--json]     its processes
 
 /// The longest a machine is held still.
 const MOST_HELD: Duration = Duration::from_secs(20);
+
+fn most_held() -> Duration {
+    // Shorter for the test of what happens when the time is up.
+    let asked = std::env::var("PLAINSIGHT_MOST_HELD_MS").ok().and_then(|text| text.parse().ok()).map(Duration::from_millis);
+    asked.map_or(MOST_HELD, |asked| asked.min(MOST_HELD))
+}
 /// The most pages a walk may read: 1 GiB.
 const MOST_PAGES: u64 = 1 << 18;
 
@@ -71,7 +77,9 @@ fn run() -> Result<bool> {
         ["ps", machine] => ps(machine, &options),
         ["dump", machine, file] => dump(machine, file, &options),
         ["watchdog", machine, most] => {
-            hold::watch(machine, Duration::from_millis(most.parse().map_err(|_| Error::Source("not a time".into()))?)).map(|()| true)
+            hold::watch(machine, Duration::from_millis(most.parse().map_err(|_| Error::Source("not a time".into()))?)).map(|time_up| {
+                if time_up { std::process::exit(hold::TIME_UP.into()) } else { true }
+            })
         }
         _ => Err(Error::Source(USAGE.into())),
     }
@@ -97,7 +105,7 @@ fn open(machine: &str, options: &Options) -> Result<Opened> {
     // The broker first: a machine that cannot be read is not paused for it.
     let live = broker::Live::new(broker::Broker::start(&machine.id)?)?;
     let since = Instant::now();
-    let held = if options.live { None } else { hold::Held::pause(&machine, MOST_HELD)? };
+    let held = if options.live { None } else { hold::Held::pause(&machine, most_held())? };
     let paused = match (&held, options.live) {
         (Some(_), _) => "paused for this",
         (None, false) => "found paused",
@@ -123,15 +131,15 @@ fn ps(machine: &str, options: &Options) -> Result<bool> {
         }
     }
     let took = read.elapsed();
-    let let_go = opened.held.map(hold::Held::resume);
+    let let_go = opened.held.and_then(|held| held.resume().err()).map(|error| error.to_string());
     let held_for = opened.since.elapsed();
     if let Some(path) = &options.keep {
         keep(path, memory.size(), false, &memory)?;
     }
-    if let Some(Err(error)) = let_go {
-        eprintln!("plainsight: {error}");
+    let mut answer = answer?;
+    if let Some(why) = let_go {
+        answer.doubts.push(why);
     }
-    let answer = answer?;
     if options.json {
         println!("{}", serde_json::to_string_pretty(&answer).map_err(|error| Error::Source(error.to_string()))?);
     } else {
@@ -190,15 +198,18 @@ fn dump(machine: &str, path: &str, options: &Options) -> Result<bool> {
     let file = File::create(path).map_err(failed)?;
     let size = opened.source.size();
     file.set_len(size).map_err(failed)?;
-    let mut page = [0; PAGE as usize];
+    let mut group = vec![0; 256 * PAGE as usize];
     let mut kept = 0u64;
     let result = (|| {
         use std::os::unix::fs::FileExt;
-        for offset in (0..size).step_by(PAGE as usize) {
-            opened.source.page(offset, &mut page)?;
-            if page.iter().any(|byte| *byte != 0) {
-                file.write_all_at(&page, offset).map_err(failed)?;
-                kept += 1;
+        for from in (0..size).step_by(group.len()) {
+            let group = &mut group[..(size - from).min(256 * PAGE) as usize];
+            opened.source.pages(from, group)?;
+            for (n, page) in group.chunks(PAGE as usize).enumerate() {
+                if page.iter().any(|byte| *byte != 0) {
+                    file.write_all_at(page, from + n as u64 * PAGE).map_err(failed)?;
+                    kept += 1;
+                }
             }
         }
         (&file).flush().map_err(failed)

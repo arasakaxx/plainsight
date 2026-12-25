@@ -35,6 +35,13 @@ pub trait PhysMem {
     /// Fills `into` with the page at `offset`, a multiple of the page size
     /// below `size`.
     fn page(&mut self, offset: u64, into: &mut Page) -> Result<()>;
+    /// Fills `into`, whole pages, with those from `offset` on.
+    fn pages(&mut self, offset: u64, into: &mut [u8]) -> Result<()> {
+        for (n, page) in into.as_chunks_mut().0.iter_mut().enumerate() {
+            self.page(offset + n as u64 * PAGE, page)?;
+        }
+        Ok(())
+    }
 }
 
 impl<T: PhysMem + ?Sized> PhysMem for Box<T> {
@@ -43,6 +50,9 @@ impl<T: PhysMem + ?Sized> PhysMem for Box<T> {
     }
     fn page(&mut self, offset: u64, into: &mut Page) -> Result<()> {
         (**self).page(offset, into)
+    }
+    fn pages(&mut self, offset: u64, into: &mut [u8]) -> Result<()> {
+        (**self).pages(offset, into)
     }
 }
 

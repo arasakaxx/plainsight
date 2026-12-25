@@ -120,4 +120,11 @@ impl PhysMem for Live {
     fn page(&mut self, offset: u64, into: &mut Page) -> Result<()> {
         self.0.read(0, offset, into)
     }
+    fn pages(&mut self, offset: u64, into: &mut [u8]) -> Result<()> {
+        // As many as the broker takes at once.
+        for (n, some) in into.chunks_mut(64 * PAGE as usize).enumerate() {
+            self.0.read(0, offset + n as u64 * 64 * PAGE, some)?;
+        }
+        Ok(())
+    }
 }

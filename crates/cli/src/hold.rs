@@ -82,11 +82,16 @@ impl Held {
         }
     }
 
-    /// Resumes the machine, and says whether that worked.
+    /// Resumes the machine. Fails when that did not work, and when the
+    /// machine had been let go already because its time was up: then what was
+    /// read last was read while it ran.
     pub fn resume(mut self) -> Result<()> {
         drop(self.watchdog.stdin.take());
         match self.watchdog.wait() {
             Ok(status) if status.success() => Ok(()),
+            Ok(status) if status.code() == Some(TIME_UP.into()) => Err(Error::Source(
+                "the machine was let go before the reading was done, as it had been held for as long as is allowed: what was read is not of one moment".into(),
+            )),
             _ => Err(Error::Source("the machine may still be paused: see vx machine get, and vx machine resume".into())),
         }
     }
@@ -99,20 +104,24 @@ impl Drop for Held {
     }
 }
 
-/// What the watchdog's process does.
-pub fn watch(machine: &str, most: Duration) -> Result<()> {
+/// How the watchdog's process ends when it resumed the machine unasked.
+pub const TIME_UP: u8 = 4;
+
+/// What the watchdog's process does: resumes the machine once its input ends
+/// or the time is up, and says whether it was the latter.
+pub fn watch(machine: &str, most: Duration) -> Result<bool> {
     // Its own session, so that Ctrl-C in the terminal does not end it too.
     // SAFETY: no pointers; it fails harmlessly when it already leads a group.
     unsafe { libc::setsid() };
     let mut input = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
     let limit = i32::try_from(most.as_millis()).unwrap_or(i32::MAX);
     // SAFETY: one pollfd, which lives through the call.
-    unsafe { libc::poll(&mut input, 1, limit) };
+    let time_up = unsafe { libc::poll(&mut input, 1, limit) } == 0;
     for _ in 0..5 {
         match vx(&["machine", "resume", machine, "--wait"]) {
-            Ok(_) => return Ok(()),
+            Ok(_) => return Ok(time_up),
             // Already resumed, or never paused.
-            Err(_) if find(machine).is_ok_and(|now| now.phase == "running") => return Ok(()),
+            Err(_) if find(machine).is_ok_and(|now| now.phase == "running") => return Ok(time_up),
             Err(error) => eprintln!("plainsight: {error}"),
         }
         std::thread::sleep(Duration::from_millis(500));

@@ -16,5 +16,5 @@ plainsight-core = { path = "crates/core" }
 
 [profile.release]
 panic = "abort"
-lto = true
+lto = "thin"
 strip = true
