@@ -6,7 +6,8 @@ usage: compare.py PLAINSIGHT.json TRUTH [--whole]
 TRUTH is what truth.sh printed. Without --whole it was taken in the workload's
 pid namespace (vx machine exec): then processes are matched by the id they
 have there, and those of the kernel's first namespace, which it cannot see,
-are left out. With --whole it was taken in the first namespace.
+are left out. With --whole it was taken in the first namespace, by a shell that
+stays: that shell is left out of both.
 
 The asking shell and what it started are left out of TRUTH; a process it left
 behind in neither list is not looked for. Everything else must be the same on
@@ -78,6 +79,10 @@ for p in answer["processes"]:
         if {state, there[2]} <= {"R", "I", "S", "D"}:
             state = there[2]
         seen[pid] = (parent, p["uid"], state, len(p["threads"]), name)
+
+if whole:
+    # Here the shell that asks stays, so it is in the memory too.
+    seen = {pid: p for pid, p in seen.items() if pid not in asking}
 
 failed = bool(answer["doubts"])
 for doubt in answer["doubts"]:
