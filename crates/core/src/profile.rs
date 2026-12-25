@@ -26,7 +26,7 @@ pub const TYPES: &[(&str, &[&str])] = &[
     ("hlist_node", &["next", "pprev"]),
     ("hlist_nulls_head", &["first"]),
     ("hlist_nulls_node", &["next", "pprev"]),
-    ("pid", &["level", "numbers"]),
+    ("pid", &["level", "numbers", "tasks"]),
     ("upid", &["nr", "ns"]),
     ("pid_namespace", &["idr", "level", "child_reaper", "ns"]),
     ("cred", &["uid", "gid", "euid", "egid"]),

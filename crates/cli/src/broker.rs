@@ -108,7 +108,10 @@ impl Broker {
         question[5..13].copy_from_slice(&from.to_le_bytes());
         question[13..17].copy_from_slice(&pages.to_le_bytes());
         let input = self.input.as_mut().expect("it is open until dropped");
-        input.write_all(&question).and_then(|()| input.flush()).map_err(failed)?;
+        input.write_all(&question).and_then(|()| input.flush()).map_err(failed)
+    }
+
+    fn answered(&mut self) -> Result<()> {
         let [answer] = take(&mut self.output)?;
         if answer != 0 {
             let length = u32::from_le_bytes(take(&mut self.output)?).min(4096);
@@ -121,12 +124,41 @@ impl Broker {
 
     pub fn read(&mut self, region: u32, from: u64, into: &mut [u8]) -> Result<()> {
         self.ask(1, region, from, (into.len() as u64 / PAGE) as u32)?;
+        self.answered()?;
         self.output.read_exact(into).map_err(failed)
+    }
+
+    /// Single pages, all asked for before the first answer is taken: the
+    /// broker then has not to wait for the next question.
+    pub fn read_many(&mut self, region: u32, offsets: &[u64], each: &mut dyn FnMut(u64, &Page)) -> Result<()> {
+        /// Their questions fit in a pipe, so that neither side waits for the
+        /// other to read.
+        const AT_ONCE: usize = 1024;
+        let mut page = [0; PAGE as usize];
+        for some in offsets.chunks(AT_ONCE) {
+            some.iter().try_for_each(|from| self.ask(1, region, *from, 1))?;
+            // Every answer is taken, also after one that was refused.
+            let mut refused = None;
+            for from in some {
+                match self.answered() {
+                    Ok(()) => {
+                        self.output.read_exact(&mut page).map_err(failed)?;
+                        each(*from, &page);
+                    }
+                    Err(error) => refused = refused.or(Some(error)),
+                }
+            }
+            if let Some(error) = refused {
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     /// The runs of pages in the region's own layer: from where, how long.
     pub fn holds(&mut self, region: u32) -> Result<Vec<(u64, u64)>> {
         self.ask(2, region, 0, 0)?;
+        self.answered()?;
         let count = u32::from_le_bytes(take(&mut self.output)?);
         (0..count).map(|_| Ok((u64::from_le_bytes(take(&mut self.output)?), u64::from_le_bytes(take(&mut self.output)?)))).collect()
     }
@@ -190,6 +222,9 @@ impl PhysMem for Live {
             self.0.read(0, offset + n as u64 * 64 * PAGE, some)?;
         }
         Ok(())
+    }
+    fn many(&mut self, offsets: &[u64], each: &mut dyn FnMut(u64, &Page)) -> Result<()> {
+        self.0.read_many(0, offsets, each)
     }
 }
 

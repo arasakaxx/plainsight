@@ -1,6 +1,6 @@
 //! The processes and their threads.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -203,6 +203,43 @@ pub fn processes(kernel: &Kernel, doubts: &mut Vec<String>) -> Result<Vec<Proces
     for pair in all.windows(2) {
         if pair[0].pid == pair[1].pid {
             doubts.push(format!("two processes have the id {}", pair[0].pid));
+        }
+    }
+    Ok(all)
+}
+
+/// The ids of all processes by the kernel's other account of them, the table
+/// from ids to tasks, which it changes together with the list.
+pub fn by_id(kernel: &Kernel) -> Result<BTreeSet<u32>> {
+    /// 64 bits of ids at 6 bits a level.
+    const MOST_NODES: usize = 11;
+    let idr = kernel.symbol("init_pid_ns")?.wrapping_add(kernel.field("pid_namespace", "idr")?);
+    let head = idr.wrapping_add(kernel.field("idr", "idr_rt")?).wrapping_add(kernel.field("xarray", "xa_head")?);
+    let slots = kernel.field("xa_node", "slots")?;
+    // That of a process: the second of the kinds a task can have an id by.
+    let first = kernel.field("pid", "tasks")?.wrapping_add(kernel.size("hlist_head")?);
+    let mut all = BTreeSet::new();
+    let mut open = vec![(kernel.u64(head)?, 0)];
+    let mut seen = 0;
+    while let Some((entry, depth)) = open.pop() {
+        seen += 1;
+        if seen > MOST_TASKS || depth > MOST_NODES {
+            return Err(Error::Invalid("the table of ids does not end".into()));
+        }
+        if entry == 0 {
+            continue;
+        }
+        if entry & 3 == 2 {
+            if entry <= 4096 {
+                return Err(Error::Invalid("the table of ids is being changed".into()));
+            }
+            let node: [u8; 512] = kernel.bytes((entry - 2).wrapping_add(slots))?;
+            open.extend(node.as_chunks().0.iter().map(|slot| (u64::from_le_bytes(*slot), depth + 1)));
+            continue;
+        }
+        // An id can be given out and have no process, or none any more.
+        if kernel.u64(entry.wrapping_add(first))? != 0 {
+            all.insert(kernel.u32(entry.wrapping_add(kernel.field("pid", "numbers")?).wrapping_add(kernel.field("upid", "nr")?))?);
         }
     }
     Ok(all)

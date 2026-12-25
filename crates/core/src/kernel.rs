@@ -35,6 +35,11 @@ impl<'a> Kernel<'a> {
         Self { memory, profile, root, levels, slide, phys_base, direct, text }
     }
 
+    /// Reads what was read of the machine so far anew.
+    pub fn refresh(&self) -> Result<()> {
+        self.memory.refresh()
+    }
+
     pub fn symbol(&self, name: &str) -> Result<u64> {
         Ok(self.profile.symbol(name)?.wrapping_add(self.slide))
     }

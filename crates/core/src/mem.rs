@@ -42,6 +42,16 @@ pub trait PhysMem {
         }
         Ok(())
     }
+    /// Gives `each` the page at each of `offsets`, in as short a time as the
+    /// source can.
+    fn many(&mut self, offsets: &[u64], each: &mut dyn FnMut(u64, &Page)) -> Result<()> {
+        let mut page = [0; PAGE as usize];
+        for offset in offsets {
+            self.page(*offset, &mut page)?;
+            each(*offset, &page);
+        }
+        Ok(())
+    }
 }
 
 impl<T: PhysMem + ?Sized> PhysMem for Box<T> {
@@ -53,6 +63,9 @@ impl<T: PhysMem + ?Sized> PhysMem for Box<T> {
     }
     fn pages(&mut self, offset: u64, into: &mut [u8]) -> Result<()> {
         (**self).pages(offset, into)
+    }
+    fn many(&mut self, offsets: &[u64], each: &mut dyn FnMut(u64, &Page)) -> Result<()> {
+        (**self).many(offsets, each)
     }
 }
 
@@ -78,6 +91,22 @@ impl Memory {
     /// Gives the source back, without the pages kept.
     pub fn into_source(self) -> Box<dyn PhysMem> {
         self.source.into_inner()
+    }
+
+    /// Reads all pages kept anew, all at once: what a walk took from memory
+    /// before is what the next will want.
+    ///
+    /// # Errors
+    ///
+    /// When the source cannot be read.
+    pub fn refresh(&self) -> Result<()> {
+        let mut pages = self.pages.borrow_mut();
+        let mut offsets: Vec<u64> = pages.keys().copied().collect();
+        offsets.sort_unstable();
+        pages.clear();
+        self.source.borrow_mut().many(&offsets, &mut |offset, page| {
+            pages.insert(offset, Rc::new(*page));
+        })
     }
 
     /// How many pages were taken from the source.

@@ -135,7 +135,15 @@ pub fn watch(machine: &str, most: Duration) -> Result<bool> {
     // SAFETY: one pollfd, which lives through the call.
     let time_up = unsafe { libc::poll(&mut input, 1, limit) } == 0;
     for _ in 0..5 {
-        match vx(&["machine", "resume", machine, "--wait"]) {
+        // Asked for first and waited for after, to not wait for one answer
+        // more than it takes; which way is the shorter is measured in
+        // evidence/capture-cost.sh.
+        let asked = if std::env::var_os("PLAINSIGHT_RESUME_WAITS").is_some() {
+            vx(&["machine", "resume", machine, "--wait"])
+        } else {
+            vx(&["machine", "resume", machine]).and_then(|_| running(machine))
+        };
+        match asked {
             Ok(_) => return Ok(time_up),
             // Already resumed, or never paused.
             Err(_) if find(machine).is_ok_and(|now| now.phase == "running") => return Ok(time_up),
@@ -144,4 +152,15 @@ pub fn watch(machine: &str, most: Duration) -> Result<bool> {
         std::thread::sleep(Duration::from_millis(500));
     }
     Err(Error::Source(format!("{machine} could not be resumed: vx machine resume {machine}")))
+}
+
+/// Waits until the machine is said to run.
+fn running(machine: &str) -> Result<serde_json::Value> {
+    for _ in 0..200 {
+        if find(machine)?.phase == "running" {
+            return Ok(serde_json::Value::Null);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(Error::Source(format!("{machine} was asked to resume and does not")))
 }

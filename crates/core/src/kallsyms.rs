@@ -118,26 +118,34 @@ fn tables(source: &mut dyn PhysMem, digits: u64) -> Result<Option<Found>> {
     let (names, count) = names(source, table_at)?;
     // The addresses, one for each name, right after the index.
     let offsets_at = index_at + 512;
-    let places = [4, 8]
-        .into_iter()
-        .find_map(|align: u64| {
-            let at = offsets_at.next_multiple_of(align);
-            let raw = u32s(&bytes(source, at, count * 4).ok()?);
-            // Each is from its own place, or all are from one base.
-            let own: Vec<i64> = raw.iter().enumerate().map(|(n, value)| at as i64 + n as i64 * 4 + i64::from(*value as i32)).collect();
-            let based: Vec<i64> = raw.iter().map(|value| i64::from(*value)).collect();
-            // Until 6.14 those of each processor's own data are numbers of
-            // their own, and all others count down from one before the base.
-            let split: Vec<i64> = raw.iter().map(|value| *value as i32).map(|value| if value < 0 { -1 - i64::from(value) } else { EACH_PROCESSOR + i64::from(value) }).collect();
-            [own, based, split].into_iter().find(|places| places.is_sorted())
-        })
-        .ok_or_else(|| invalid("the symbols' addresses are not in order"))?;
+    let mut refused = invalid("the symbols' addresses are not in order");
+    for align in [4, 8] {
+        let at = offsets_at.next_multiple_of(align);
+        let raw = u32s(&bytes(source, at, count * 4)?);
+        // Each is from its own place, or all are from one base.
+        let own: Vec<i64> = raw.iter().enumerate().map(|(n, value)| at as i64 + n as i64 * 4 + i64::from(*value as i32)).collect();
+        let based: Vec<i64> = raw.iter().map(|value| i64::from(*value)).collect();
+        // Until 6.14 those of each processor's own data are numbers of their
+        // own, and all others count down from one before the base.
+        let split: Vec<i64> = raw.iter().map(|value| *value as i32).map(|value| if value < 0 { -1 - i64::from(value) } else { EACH_PROCESSOR + i64::from(value) }).collect();
+        // More than one can be in order: the banner tells which is meant.
+        for places in [own, based, split].iter().filter(|places| places.is_sorted()) {
+            match described(source, table_at, &tokens, &names, places) {
+                Ok(found) => return Ok(Some(found)),
+                Err(error) => refused = error,
+            }
+        }
+    }
+    Err(refused)
+}
 
+/// The kernel whose symbols have these `names`, in tokens, and are at `places`.
+fn described(source: &mut dyn PhysMem, table_at: u64, tokens: &[&[u8]], names: &[u8], places: &[i64]) -> Result<Found> {
     let mut found: BTreeMap<&str, Option<i64>> = BTreeMap::new();
     let extra = ["__start_BTF", "__stop_BTF"];
     let mut at = 0;
     let mut name = Vec::new();
-    for place in &places {
+    for place in places {
         let (length, skip) = length(&names[at..]).ok_or_else(|| invalid("a symbol's name does not end"))?;
         name.clear();
         for token in names.get(at + skip..at + skip + length).ok_or_else(|| invalid("a symbol's name does not end"))? {
@@ -178,7 +186,7 @@ fn tables(source: &mut dyn PhysMem, digits: u64) -> Result<Option<Found>> {
     let types = btf::types(&bytes(source, text + from, size as usize)?, TYPES)?;
     let symbols = SYMBOLS.iter().filter_map(|name| Some(((*name).to_owned(), Hex(LINKED + inside(name).ok()?)))).collect();
     let source = "the symbols and types the kernel itself carries in memory".to_owned();
-    Ok(Some(Found { profile: Profile { banner, image_sha256: String::new(), source, symbols, types }, text: gpa_of(text), symbols: count }))
+    Ok(Found { profile: Profile { banner, image_sha256: String::new(), source, symbols, types }, text: gpa_of(text), symbols: places.len() })
 }
 
 /// How long the next name is, and in how many bytes that is said.
@@ -247,4 +255,136 @@ fn holds(names: &[u8], markers: &[u32], count: usize) -> bool {
         }
     }
     at <= names.len() && names.len() - at < 8 && names[at..].iter().all(|byte| *byte == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mem::Flat;
+    use std::io::Cursor;
+
+    const TEXT: u64 = 0x20_0000;
+    const BANNER: u64 = 0x1000;
+    const BTF: u64 = 0x2000;
+    const TASK: u64 = 0x3000;
+    const TABLES: usize = 0x20_8000;
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Form {
+        FromItself,
+        FromABase,
+        PerProcessorApart,
+    }
+
+    /// One structure, `pid`, of which `level` is in an unnamed one.
+    fn btf() -> Vec<u8> {
+        let strings = b"\0pid\0level\0numbers\0";
+        let mut types: Vec<u32> = vec![0, 4 << 24 | 1, 4, 5, 0, 64];
+        types.extend([1, 4 << 24 | 2, 96, 0, 1, 32, 11, 0, 640]);
+        let mut all = vec![0x9f, 0xeb, 1, 0];
+        for word in [24, 0, types.len() as u32 * 4, types.len() as u32 * 4, strings.len() as u32] {
+            all.extend(word.to_le_bytes());
+        }
+        types.iter().for_each(|word| all.extend(word.to_le_bytes()));
+        all.extend(strings);
+        all
+    }
+
+    fn image(form: Form) -> Vec<u8> {
+        let mut bytes = vec![0; 0x40_0000];
+        let mut put = |at: usize, what: &[u8]| bytes[at..at + what.len()].copy_from_slice(what);
+        // Ten digits with no table around them come first.
+        put(0x1_0000, DIGITS);
+        put((TEXT + BANNER) as usize, b"Linux version 9.9.9-made-up (for a test)\n\0");
+        let table = btf();
+        put((TEXT + BTF) as usize, &table);
+        // Three of each processor's own, then the image's, and enough others
+        // for more than one marker.
+        let mut symbols: Vec<(String, u64)> = vec![("_text".into(), 0), ("linux_banner".into(), BANNER), ("__start_BTF".into(), BTF)];
+        symbols.push(("__stop_BTF".into(), BTF + table.len() as u64));
+        symbols.push(("init_task".into(), TASK));
+        symbols.extend((0..600).map(|n| (format!("function_{n}"), 0x4000 + n * 16)));
+        let own = if form == Form::PerProcessorApart { 3 } else { 0 };
+        let mut names = Vec::new();
+        let mut markers = Vec::new();
+        let all = (0..own).map(|n| format!("cpu_{n}")).chain(symbols.iter().map(|(name, _)| name.clone()));
+        for (n, name) in all.enumerate() {
+            if n % 256 == 0 {
+                markers.extend((names.len() as u32).to_le_bytes());
+            }
+            names.push(name.len() as u8 + 1);
+            names.push(b'T');
+            names.extend(name.as_bytes());
+        }
+        let count = symbols.len() + own;
+        names.resize(names.len().next_multiple_of(4), 0);
+        let mut tables = (count as u32).to_le_bytes().to_vec();
+        tables.extend(names);
+        tables.extend(markers);
+        let (mut index, first) = (Vec::new(), tables.len());
+        for token in 0..=255u8 {
+            index.extend(((tables.len() - first) as u16).to_le_bytes());
+            if token.is_ascii_graphic() {
+                tables.push(token);
+            }
+            tables.push(0);
+        }
+        tables.resize(tables.len().next_multiple_of(4), 0);
+        tables.extend(index);
+        for n in 0..own as u32 {
+            tables.extend((n * 8).to_le_bytes());
+        }
+        for (_, at) in &symbols {
+            let value = match form {
+                Form::FromItself => (TEXT + at).wrapping_sub((TABLES + tables.len()) as u64) as u32,
+                Form::FromABase => *at as u32,
+                Form::PerProcessorApart => (-1 - *at as i64) as u32,
+            };
+            tables.extend(value.to_le_bytes());
+        }
+        put(TABLES, &tables);
+        bytes
+    }
+
+    fn found(bytes: Vec<u8>) -> Result<Found> {
+        describe(&mut Flat::new(Cursor::new(bytes)).unwrap())
+    }
+
+    #[test]
+    fn a_kernel_is_described_by_its_own_tables_in_each_form() {
+        for form in [Form::FromItself, Form::FromABase, Form::PerProcessorApart] {
+            let found = found(image(form)).unwrap_or_else(|error| panic!("{form:?}: {error}"));
+            assert_eq!(found.text, TEXT, "{form:?}");
+            assert_eq!(found.symbols, 605 + if form == Form::PerProcessorApart { 3 } else { 0 });
+            assert_eq!(found.profile.banner, "Linux version 9.9.9-made-up (for a test)\n");
+            assert_eq!(found.profile.symbol("init_task"), Ok(LINKED + TASK));
+            assert_eq!(found.profile.field("pid", "level"), Ok(12));
+            assert_eq!(found.profile.field("pid", "numbers"), Ok(80));
+        }
+    }
+
+    #[test]
+    fn tables_that_do_not_hold_are_refused() {
+        // Of what follows each, the search must end with an error, not with
+        // an answer or a panic: a name's length, a marker, the banner, the
+        // head of the types, and any byte of the tables at random.
+        assert!(found(vec![0; 0x40_0000]).is_err());
+        for at in [TABLES + 4, (TEXT + BANNER) as usize, (TEXT + BTF) as usize] {
+            let mut bytes = image(Form::FromItself);
+            bytes[at] ^= 0x55;
+            assert!(found(bytes).is_err(), "{at:#x}");
+        }
+        let mut random = 0x9e37_79b9_7f4a_7c15u64;
+        let whole = image(Form::FromItself);
+        for _ in 0..60 {
+            let mut bytes = whole.clone();
+            for _ in 0..3 {
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                bytes[TABLES + (random % 0x4000) as usize] = (random >> 40) as u8;
+            }
+            let _ = found(bytes);
+        }
+    }
 }

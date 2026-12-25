@@ -106,9 +106,10 @@ pub fn difference(found: &Difference, before: &Snapshot, now: &Snapshot) {
 
 pub fn how(how: &How) -> String {
     let held = how.held_ms.map(|ms| format!(", held still for {ms:.0} ms")).unwrap_or_default();
+    let walks = how.walks.as_ref().map(|all| format!(", {} times over, {} in doubt, {}", all.walks, all.in_doubt, if all.agreed { "the last two the same" } else { "no two the same" })).unwrap_or_default();
     let tables = how.own_tables.as_ref().map(|own| format!("; its own {} symbols and types found in {:.0} ms", own.symbols, own.found_ms)).unwrap_or_default();
     format!(
-        "{}{held}; {} pages in {:.1} ms; {}, {} levels of page tables, at {:#x}, slid by {:#x}{tables}",
+        "{}{held}{walks}; {} pages in {:.1} ms; {}, {} levels of page tables, at {:#x}, slid by {:#x}{tables}",
         how.state, how.pages_read, how.read_ms, how.kernel, how.levels, how.kernel_at, how.slid_by
     )
 }

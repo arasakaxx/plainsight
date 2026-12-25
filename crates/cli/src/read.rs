@@ -10,7 +10,7 @@ use plainsight_core::kernel::Kernel;
 use plainsight_core::locate::{at, locate};
 use plainsight_core::mem::{Flat, Memory, PagesFile, PhysMem};
 use plainsight_core::profile::Profile;
-use plainsight_core::snapshot::Snapshot;
+use plainsight_core::snapshot::{Snapshot, Walks};
 use plainsight_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +43,9 @@ pub struct How {
     pub family: Option<FamilyPages>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_tables: Option<OwnTables>,
+    /// Of a machine that ran while it was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub walks: Option<Walks>,
 }
 
 /// For a kernel described by what it carries itself.
@@ -61,6 +64,10 @@ pub struct FamilyPages {
     pub read_for_the_family: u64,
     pub known_already: u64,
 }
+
+const RUNNING: &str = "running while read";
+/// How long a running machine is read again until it says the same twice.
+const MOST_SETTLING: Duration = Duration::from_secs(2);
 
 /// A kernel described from its own tables in memory, and where it is.
 pub struct Own {
@@ -138,7 +145,7 @@ pub fn open_machine(machine: &Machine, live: bool) -> Result<OpenedLive> {
     let state = match (&held, live) {
         (Some(_), _) => "paused for this",
         (None, false) => "found paused",
-        (None, true) => "running while read",
+        (None, true) => RUNNING,
     };
     Ok(OpenedLive { source, own, held, since, state })
 }
@@ -148,10 +155,15 @@ fn profiles() -> Result<Vec<Profile>> {
 }
 
 /// Finds the kernel, at `known` if it is there, and reads what it runs.
-fn walk(memory: &Memory, own: Option<&Own>, known: Option<u64>, how: &mut How) -> Result<Snapshot> {
+fn walk(memory: &Memory, own: Option<&Own>, known: Option<u64>, running: Option<Duration>, how: &mut How) -> Result<Snapshot> {
     let mut take = |kernel: Kernel, looked_for: bool| {
         how.kernel = kernel.profile.banner.split(" (").next().unwrap_or_default().to_owned();
         (how.kernel_at, how.slid_by, how.levels, how.looked_for) = (kernel.text, kernel.slide, kernel.levels.count(), looked_for);
+        if let Some(most) = running {
+            let (snapshot, walks) = Snapshot::settle(&kernel, most)?;
+            how.walks = Some(walks);
+            return Ok(snapshot);
+        }
         Snapshot::take(&kernel)
     };
     if let Some(own) = own {
@@ -178,10 +190,11 @@ fn walk(memory: &Memory, own: Option<&Own>, known: Option<u64>, how: &mut How) -
 
 pub fn read(opened: Opened, known: Option<u64>, keep: Option<&str>) -> Result<(Snapshot, How)> {
     let mut how = How { state: opened.state.into(), ..How::default() };
+    let running = (opened.state == RUNNING).then_some(MOST_SETTLING);
     how.own_tables = opened.own.as_ref().map(|own| OwnTables { symbols: own.symbols, found_ms: own.ms });
     let memory = Memory::new(opened.source, MOST_PAGES);
     let began = Instant::now();
-    let answer = walk(&memory, opened.own.as_ref(), known, &mut how);
+    let answer = walk(&memory, opened.own.as_ref(), known, running, &mut how);
     how.read_ms = began.elapsed().as_secs_f64() * 1e3;
     how.pages_read = memory.pages_read();
     let let_go = let_go(opened.held, opened.since, &mut how);

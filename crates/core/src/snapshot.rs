@@ -4,11 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::Result;
+use std::time::{Duration, Instant};
+
+use crate::{Error, Result};
 use crate::kernel::Kernel;
 use crate::modules::{Module, modules};
 use crate::net::{Socket, sockets};
-use crate::tasks::{Process, State, processes};
+use crate::tasks::{Process, State, by_id, processes};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -23,6 +25,18 @@ impl Snapshot {
     pub fn take(kernel: &Kernel) -> Result<Self> {
         let mut doubts = Vec::new();
         let processes = processes(kernel, &mut doubts)?;
+        match by_id(kernel) {
+            Ok(ids) => {
+                let listed: BTreeSet<u32> = processes.iter().map(|process| process.pid).collect();
+                let some = |ids: Vec<&u32>| ids.iter().take(8).map(|id| id.to_string()).collect::<Vec<_>>().join(" ");
+                if ids != listed {
+                    let (listed_only, ids_only) = (listed.difference(&ids).collect(), ids.difference(&listed).collect());
+                    doubts.push(format!("the list of processes and the table of ids differ: only in the list [{}], only in the table [{}]", some(listed_only), some(ids_only)));
+                }
+            }
+            Err(error @ (Error::Budget { .. } | Error::Source(_) | Error::Profile(_))) => return Err(error),
+            Err(error) => doubts.push(format!("the table of ids cannot be read: {error}")),
+        }
         let sockets = sockets(kernel, &processes, &mut doubts)?;
         let modules = modules(kernel, &mut doubts)?;
         Ok(Self { processes, sockets, modules, doubts })
@@ -31,6 +45,81 @@ impl Snapshot {
 
 /// What a machine has that another had not, and the other way round. The
 /// kernel's own threads come and go by themselves and are only counted.
+/// How a running machine was read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Walks {
+    pub walks: u32,
+    /// How many of them contradicted themselves.
+    pub in_doubt: u32,
+    /// Whether the last two said the same.
+    pub agreed: bool,
+}
+
+impl Snapshot {
+    /// Reads a machine that runs meanwhile: over and over, all anew, until
+    /// two readings in a row hold and say the same, or `most` is over. Then
+    /// the last that held is given, and that the machine kept changing is
+    /// one of its doubts.
+    ///
+    /// # Errors
+    ///
+    /// When no reading could be made at all.
+    pub fn settle(kernel: &Kernel, most: Duration) -> Result<(Self, Walks)> {
+        let began = Instant::now();
+        let mut said = Walks::default();
+        let mut held: Option<Self> = None;
+        let mut before: Option<Self> = None;
+        let mut last = None;
+        while said.walks < 2 || began.elapsed() < most {
+            kernel.refresh()?;
+            said.walks += 1;
+            let now = match Self::take(kernel) {
+                Ok(now) => now,
+                Err(error @ (Error::Budget { .. } | Error::Source(_) | Error::Profile(_))) => return Err(error),
+                Err(error) => {
+                    said.in_doubt += 1;
+                    before = None;
+                    last = Some(Err(error));
+                    continue;
+                }
+            };
+            if !now.doubts.is_empty() {
+                said.in_doubt += 1;
+                before = None;
+                last = Some(Ok(now));
+                continue;
+            }
+            if before.as_ref().is_some_and(|before| before.settled() == now.settled()) {
+                said.agreed = true;
+                return Ok((now, said));
+            }
+            before = Some(now.clone());
+            held = Some(now);
+        }
+        let walks = said.walks;
+        let mut answer = match (held, last) {
+            (Some(held), _) => held,
+            (None, Some(last)) => last?,
+            (None, None) => return Err(Error::Invalid("the machine was not read".into())),
+        };
+        answer.doubts.push(format!("the machine kept changing: no two of {walks} readings in a row said the same, and {} contradicted themselves", said.in_doubt));
+        Ok((answer, said))
+    }
+
+    /// What has to be the same for two readings to agree: all but what a
+    /// machine at rest changes too, whether a task runs or sleeps and how
+    /// often a module is used.
+    fn settled(&self) -> Self {
+        let mut all = self.clone();
+        for process in &mut all.processes {
+            process.state = State::Other;
+            process.threads.iter_mut().for_each(|thread| thread.state = State::Other);
+        }
+        all.modules.iter_mut().for_each(|module| module.used = 0);
+        all
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Difference {
     pub started: Vec<Process>,
