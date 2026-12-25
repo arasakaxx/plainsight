@@ -1,0 +1,10 @@
+[package]
+name = "plainsight-broker"
+description = "The only part of plainsight that runs as root: reads one named machine's pages from virtax's host module"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc.workspace = true

@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Compares `plainsight ps --json` with what the machine says of itself.
+
+usage: compare.py PLAINSIGHT.json TRUTH [--whole]
+
+TRUTH is what truth.sh printed. Without --whole it was taken in the workload's
+pid namespace (vx machine exec): then processes are matched by the id they
+have there, and those of the kernel's first namespace, which it cannot see,
+are left out. With --whole it was taken in the first namespace.
+
+The asking shell and what it started are left out of TRUTH; a process it left
+behind in neither list is not looked for. Everything else must be the same on
+both sides: id, parent, user, state, threads and name.
+"""
+import json
+import sys
+
+whole = "--whole" in sys.argv
+answer, truth = [a for a in sys.argv[1:] if not a.startswith("--")]
+lines = open(truth, errors="replace").read().split("\n")
+asker = int(lines[0].split()[1])
+said = {}
+for line in filter(None, lines[1:]):
+    pid, parent, uid, state, threads, name = line.split(" ", 5)
+    said[int(pid)] = (int(parent), int(uid), state, int(threads), name)
+asking = {asker}
+while more := {pid for pid, p in said.items() if p[0] in asking} - asking:
+    asking |= more
+for pid in asking:
+    said.pop(pid, None)
+
+answer = json.load(open(answer))
+LETTER = dict(running="R", sleeping="S", waiting="D", idle="I", stopped="T", traced="t", zombie="Z", dead="X", other="?")
+inner = {0: 0} | {p["pid"]: p["inner_pid"] if p["depth"] else 0 for p in answer["processes"]}
+seen = {}
+for p in answer["processes"]:
+    if p["pid"] == 0 or not (whole or p["depth"]):
+        continue
+    pid, parent = (p["pid"], p["parent"]) if whole else (p["inner_pid"], inner.get(p["parent"], 0))
+    name, state = p["name"], LETTER[p["state"]]
+    seen[pid] = (parent, p["uid"], state, len(p["threads"]), name)
+    if p["kernel_thread"] and pid in said:
+        # A worker's task has a short name, and /proc adds what it does; it
+        # also comes and goes between running and idle.
+        there = said[pid]
+        if there[4].startswith(name):
+            name = there[4]
+        if {state, there[2]} <= {"R", "I", "S", "D"}:
+            state = there[2]
+        seen[pid] = (parent, p["uid"], state, len(p["threads"]), name)
+
+failed = bool(answer["doubts"])
+for doubt in answer["doubts"]:
+    print("DOUBT", doubt)
+for pid in sorted(said.keys() | seen.keys()):
+    if said.get(pid) != seen.get(pid):
+        failed = True
+        print("DIFFERS", pid, "the machine says", said.get(pid), "- plainsight says", seen.get(pid))
+sentinels = [pid for pid, p in said.items() if p[4].startswith("sent-") and seen.get(pid) == p]
+print(f"{len(said)} processes in the machine, {len(seen)} from its memory, {len(sentinels)} sentinels the same: {'DIFFERENT' if failed else 'THE SAME'}")
+sys.exit(failed or len(sentinels) != 3)

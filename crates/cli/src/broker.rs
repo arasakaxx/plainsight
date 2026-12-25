@@ -1,0 +1,123 @@
+//! The other end of `plainsight-broker`: a machine's pages, asked for one
+//! group at a time.
+
+use std::io::{BufReader, Read, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use plainsight_core::mem::{PAGE, Page, PhysMem};
+use plainsight_core::{Error, Result};
+
+pub struct Region {
+    pub name: String,
+    pub own: String,
+    pub size: u64,
+}
+
+pub struct Broker {
+    child: Child,
+    input: Option<ChildStdin>,
+    output: BufReader<ChildStdout>,
+    pub regions: Vec<Region>,
+}
+
+fn failed(error: std::io::Error) -> Error {
+    Error::Source(format!("the broker went away: {error}"))
+}
+
+impl Broker {
+    /// Starts the broker for one machine, as root through sudo.
+    pub fn start(machine: &str) -> Result<Self> {
+        let program = std::env::current_exe()
+            .ok()
+            .and_then(|path| Some(path.parent()?.join("plainsight-broker")))
+            .ok_or_else(|| Error::Source("cannot tell where this program is".into()))?;
+        let mut child = Command::new("sudo")
+            .arg("--")
+            .arg(&program)
+            .arg(machine)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|error| Error::Source(format!("sudo {}: {error}", program.display())))?;
+        let input = child.stdin.take();
+        let mut output = BufReader::with_capacity(1 << 20, child.stdout.take().expect("it was piped"));
+        let mut regions = Vec::new();
+        let count = u32::from_le_bytes(take(&mut output)?);
+        for _ in 0..count {
+            let (name, own): ([u8; 64], [u8; 64]) = (take(&mut output)?, take(&mut output)?);
+            regions.push(Region { name: text(&name), own: text(&own), size: u64::from_le_bytes(take(&mut output)?) });
+        }
+        Ok(Self { child, input, output, regions })
+    }
+
+    fn ask(&mut self, kind: u8, region: u32, from: u64, pages: u32) -> Result<()> {
+        let mut question = [0; 17];
+        question[0] = kind;
+        question[1..5].copy_from_slice(&region.to_le_bytes());
+        question[5..13].copy_from_slice(&from.to_le_bytes());
+        question[13..17].copy_from_slice(&pages.to_le_bytes());
+        let input = self.input.as_mut().expect("it is open until dropped");
+        input.write_all(&question).and_then(|()| input.flush()).map_err(failed)?;
+        let [answer] = take(&mut self.output)?;
+        if answer != 0 {
+            let length = u32::from_le_bytes(take(&mut self.output)?).min(4096);
+            let mut why = vec![0; length as usize];
+            self.output.read_exact(&mut why).map_err(failed)?;
+            return Err(Error::Source(String::from_utf8_lossy(&why).into_owned()));
+        }
+        Ok(())
+    }
+
+    pub fn read(&mut self, region: u32, from: u64, into: &mut [u8]) -> Result<()> {
+        self.ask(1, region, from, (into.len() as u64 / PAGE) as u32)?;
+        self.output.read_exact(into).map_err(failed)
+    }
+
+    /// The runs of pages in the region's own layer: from where, how long.
+    pub fn holds(&mut self, region: u32) -> Result<Vec<(u64, u64)>> {
+        self.ask(2, region, 0, 0)?;
+        let count = u32::from_le_bytes(take(&mut self.output)?);
+        (0..count).map(|_| Ok((u64::from_le_bytes(take(&mut self.output)?), u64::from_le_bytes(take(&mut self.output)?)))).collect()
+    }
+}
+
+impl Drop for Broker {
+    fn drop(&mut self) {
+        drop(self.input.take());
+        let _ = self.child.wait();
+    }
+}
+
+fn take<const N: usize>(from: &mut impl Read) -> Result<[u8; N]> {
+    let mut bytes = [0; N];
+    from.read_exact(&mut bytes).map_err(failed)?;
+    Ok(bytes)
+}
+
+fn text(name: &[u8; 64]) -> String {
+    String::from_utf8_lossy(name.split(|b| *b == 0).next().unwrap_or_default()).into_owned()
+}
+
+/// A running or paused machine's memory. A machine that has grown has more
+/// than one region; which lies where is not in what the module lists, so only
+/// a machine of one is read.
+pub struct Live(Broker);
+
+impl Live {
+    pub fn new(broker: Broker) -> Result<Self> {
+        match broker.regions.as_slice() {
+            [_] => Ok(Self(broker)),
+            [] => Err(Error::Source("the machine has no memory on this worker: it is stopped, hibernated, or runs on another".into())),
+            more => Err(Error::Source(format!("the machine's memory is in {} regions, which is not supported yet", more.len()))),
+        }
+    }
+}
+
+impl PhysMem for Live {
+    fn size(&self) -> u64 {
+        self.0.regions[0].size
+    }
+    fn page(&mut self, offset: u64, into: &mut Page) -> Result<()> {
+        self.0.read(0, offset, into)
+    }
+}

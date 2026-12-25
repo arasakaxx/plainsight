@@ -1,0 +1,121 @@
+//! Holds a machine still while it is read, and lets it go again whatever
+//! happens to this program.
+
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use plainsight_core::{Error, Result};
+
+fn vx(arguments: &[&str]) -> Result<serde_json::Value> {
+    let output = Command::new("vx")
+        .args(arguments)
+        .arg("--json")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| Error::Source(format!("vx could not be run: {error}")))?;
+    if !output.status.success() {
+        let why = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::Source(format!("vx {}: {}", arguments.join(" "), why.trim())));
+    }
+    serde_json::from_slice(&output.stdout).map_err(|error| Error::Source(format!("vx {}: {error}", arguments.join(" "))))
+}
+
+pub struct Machine {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub phase: String,
+}
+
+/// Finds a machine by its id or its name.
+pub fn find(wanted: &str) -> Result<Machine> {
+    let list = vx(&["machine", "list"])?;
+    let machines = list.get("machines").unwrap_or(&list).as_array().cloned().unwrap_or_default();
+    let text = |machine: &serde_json::Value, key: &str| machine.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+    let mut found = machines
+        .iter()
+        .map(|machine| Machine { id: text(machine, "id"), name: text(machine, "name"), kind: text(machine, "kind"), phase: text(machine, "phase") })
+        .filter(|machine| machine.id == wanted || machine.name == wanted);
+    match (found.next(), found.next()) {
+        (Some(machine), None) => Ok(machine),
+        (None, _) => Err(Error::Source(format!("there is no machine {wanted}"))),
+        (Some(_), Some(_)) => Err(Error::Source(format!("more than one machine is called {wanted}: give its id"))),
+    }
+}
+
+/// A machine this program paused. It is resumed when this is dropped; when
+/// this program dies first, or takes longer than `most`, a watchdog of its
+/// own process resumes it.
+pub struct Held {
+    watchdog: Child,
+}
+
+impl Held {
+    /// Pauses the machine, unless it is not running: one that someone else
+    /// paused stays theirs, and is not resumed.
+    pub fn pause(machine: &Machine, most: Duration) -> Result<Option<Self>> {
+        if machine.phase != "running" {
+            return Ok(None);
+        }
+        // The watchdog comes first, so that there is no moment at which the
+        // machine is paused and nothing would resume it. It waits for its
+        // input to end, or for the time to pass; it only starts to matter
+        // once it has been told that the pause was asked for.
+        let watchdog = Command::new(std::env::current_exe().map_err(|error| Error::Source(error.to_string()))?)
+            .args(["watchdog", &machine.id, &most.as_millis().to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .map_err(|error| Error::Source(format!("the watchdog could not be started: {error}")))?;
+        let mut held = Self { watchdog };
+        match vx(&["machine", "pause", &machine.id, "--wait"]) {
+            Ok(_) => Ok(Some(held)),
+            Err(error) => {
+                // Refused for its phase, it was paused or stopped by someone
+                // else meanwhile, and is theirs. After any other failure it
+                // may have been paused all the same, so it is resumed.
+                if error.to_string().contains("in the phase it is in") {
+                    let _ = held.watchdog.kill();
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Resumes the machine, and says whether that worked.
+    pub fn resume(mut self) -> Result<()> {
+        drop(self.watchdog.stdin.take());
+        match self.watchdog.wait() {
+            Ok(status) if status.success() => Ok(()),
+            _ => Err(Error::Source("the machine may still be paused: see vx machine get, and vx machine resume".into())),
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        drop(self.watchdog.stdin.take());
+        let _ = self.watchdog.wait();
+    }
+}
+
+/// What the watchdog's process does.
+pub fn watch(machine: &str, most: Duration) -> Result<()> {
+    // Its own session, so that Ctrl-C in the terminal does not end it too.
+    // SAFETY: no pointers; it fails harmlessly when it already leads a group.
+    unsafe { libc::setsid() };
+    let mut input = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+    let limit = i32::try_from(most.as_millis()).unwrap_or(i32::MAX);
+    // SAFETY: one pollfd, which lives through the call.
+    unsafe { libc::poll(&mut input, 1, limit) };
+    for _ in 0..5 {
+        match vx(&["machine", "resume", machine, "--wait"]) {
+            Ok(_) => return Ok(()),
+            // Already resumed, or never paused.
+            Err(_) if find(machine).is_ok_and(|now| now.phase == "running") => return Ok(()),
+            Err(error) => eprintln!("plainsight: {error}"),
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Err(Error::Source(format!("{machine} could not be resumed: vx machine resume {machine}")))
+}

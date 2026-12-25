@@ -1,0 +1,11 @@
+[package]
+name = "plainsight-core"
+description = "Reads what a Linux guest is running out of its memory, given pages and offsets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

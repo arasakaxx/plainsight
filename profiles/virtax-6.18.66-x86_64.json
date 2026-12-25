@@ -1,0 +1,334 @@
+{
+  "banner": "Linux version 6.18.66 (virtax@virtax) (gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #1 SMP PREEMPT_DYNAMIC Mon Nov 30 11:54:05 UTC 2026\n",
+  "image_sha256": "272533abfd9e03c438644331abd9390ddfda771116cf53d9ecd40c7c2d48ce50",
+  "source": "linux 6.18.66 built with virtax 0.1.21 guest/linux/configs/6.18.66/x86-64.config; bzImage reproduced",
+  "symbols": {
+    "__per_cpu_offset": "0xffffffff82d81c40",
+    "_end": "0xffffffff83e30000",
+    "_text": "0xffffffff81000000",
+    "init_net": "0xffffffff83d97f00",
+    "init_pid_ns": "0xffffffff83054a80",
+    "init_task": "0xffffffff8300e940",
+    "init_top_pgt": "0xffffffff83030000",
+    "init_uts_ns": "0xffffffff832be240",
+    "linux_banner": "0xffffffff827c8820",
+    "modules": "0xffffffff83148b80",
+    "net_namespace_list": "0xffffffff83259770",
+    "page_offset_base": "0xffffffff82d79220",
+    "pgdir_shift": "0xffffffff82d7922c",
+    "phys_base": "0xffffffff83038010",
+    "saved_command_line": "0xffffffff82d74028",
+    "tcp_hashinfo": "0xffffffff83d9ce00",
+    "udp_table": "0xffffffff83321c00",
+    "vmalloc_base": "0xffffffff82d79218",
+    "vmemmap_base": "0xffffffff82d79210"
+  },
+  "types": {
+    "cred": {
+      "size": 184,
+      "fields": {
+        "egid": 28,
+        "euid": 24,
+        "gid": 12,
+        "uid": 8
+      }
+    },
+    "dentry": {
+      "size": 192,
+      "fields": {
+        "d_inode": 48,
+        "d_name": 32,
+        "d_parent": 24
+      }
+    },
+    "fdtable": {
+      "size": 56,
+      "fields": {
+        "fd": 8,
+        "max_fds": 0
+      }
+    },
+    "file": {
+      "size": 184,
+      "fields": {
+        "f_inode": 32,
+        "f_op": 8,
+        "f_path": 64,
+        "private_data": 24
+      }
+    },
+    "files_struct": {
+      "size": 704,
+      "fields": {
+        "fdt": 32
+      }
+    },
+    "hlist_head": {
+      "size": 8,
+      "fields": {
+        "first": 0
+      }
+    },
+    "hlist_node": {
+      "size": 16,
+      "fields": {
+        "next": 0,
+        "pprev": 8
+      }
+    },
+    "hlist_nulls_head": {
+      "size": 8,
+      "fields": {
+        "first": 0
+      }
+    },
+    "hlist_nulls_node": {
+      "size": 16,
+      "fields": {
+        "next": 0,
+        "pprev": 8
+      }
+    },
+    "idr": {
+      "size": 24,
+      "fields": {
+        "idr_base": 16,
+        "idr_next": 20,
+        "idr_rt": 0
+      }
+    },
+    "inet_ehash_bucket": {
+      "size": 8,
+      "fields": {
+        "chain": 0
+      }
+    },
+    "inet_hashinfo": {
+      "size": 128,
+      "fields": {
+        "ehash": 0,
+        "ehash_mask": 16,
+        "lhash2": 64,
+        "lhash2_mask": 60
+      }
+    },
+    "inet_listen_hashbucket": {
+      "size": 16,
+      "fields": {
+        "nulls_head": 8
+      }
+    },
+    "inet_timewait_death_row": {
+      "size": 128,
+      "fields": {
+        "hashinfo": 64
+      }
+    },
+    "inode": {
+      "size": 608,
+      "fields": {
+        "i_ino": 64,
+        "i_mode": 0
+      }
+    },
+    "list_head": {
+      "size": 16,
+      "fields": {
+        "next": 0,
+        "prev": 8
+      }
+    },
+    "mm_struct": {
+      "size": 1408,
+      "fields": {
+        "arg_end": 496,
+        "arg_start": 488,
+        "exe_file": 1320,
+        "mm_count": 0,
+        "mm_users": 132,
+        "pgd": 120
+      }
+    },
+    "module": {
+      "size": 1216,
+      "fields": {
+        "list": 8,
+        "mem": 320,
+        "name": 24,
+        "refcnt": 1176,
+        "state": 0
+      }
+    },
+    "module_memory": {
+      "size": 72,
+      "fields": {
+        "base": 0,
+        "size": 12
+      }
+    },
+    "net": {
+      "size": 4032,
+      "fields": {
+        "ipv4": 768,
+        "list": 24,
+        "ns": 152
+      }
+    },
+    "netns_ipv4": {
+      "size": 960,
+      "fields": {
+        "tcp_death_row": 128,
+        "udp_table": 256
+      }
+    },
+    "ns_common": {
+      "size": 80,
+      "fields": {
+        "inum": 24
+      }
+    },
+    "nsproxy": {
+      "size": 72,
+      "fields": {
+        "mnt_ns": 24,
+        "net_ns": 40,
+        "pid_ns_for_children": 32,
+        "uts_ns": 8
+      }
+    },
+    "path": {
+      "size": 16,
+      "fields": {
+        "dentry": 8,
+        "mnt": 0
+      }
+    },
+    "pid": {
+      "size": 144,
+      "fields": {
+        "level": 4,
+        "numbers": 144
+      }
+    },
+    "pid_namespace": {
+      "size": 344,
+      "fields": {
+        "child_reaper": 48,
+        "idr": 0,
+        "level": 64,
+        "ns": 112
+      }
+    },
+    "qstr": {
+      "size": 16,
+      "fields": {
+        "len": 4,
+        "name": 8
+      }
+    },
+    "signal_struct": {
+      "size": 1136,
+      "fields": {
+        "nr_threads": 8,
+        "thread_head": 16
+      }
+    },
+    "sock": {
+      "size": 784,
+      "fields": {
+        "__sk_common": 0,
+        "sk_protocol": 532,
+        "sk_socket": 288,
+        "sk_type": 534,
+        "sk_uid": 528
+      }
+    },
+    "sock_common": {
+      "size": 136,
+      "fields": {
+        "skc_daddr": 0,
+        "skc_dport": 12,
+        "skc_family": 16,
+        "skc_net": 48,
+        "skc_node": 104,
+        "skc_nulls_node": 104,
+        "skc_num": 14,
+        "skc_rcv_saddr": 4,
+        "skc_refcnt": 128,
+        "skc_state": 18,
+        "skc_v6_daddr": 56,
+        "skc_v6_rcv_saddr": 72
+      }
+    },
+    "socket": {
+      "size": 128,
+      "fields": {
+        "file": 16,
+        "sk": 24,
+        "state": 0,
+        "type": 4
+      }
+    },
+    "task_struct": {
+      "size": 3328,
+      "fields": {
+        "__state": 24,
+        "active_mm": 1432,
+        "comm": 2040,
+        "cred": 2024,
+        "exit_state": 1448,
+        "files": 2096,
+        "flags": 44,
+        "group_leader": 1616,
+        "mm": 1424,
+        "nsproxy": 2112,
+        "parent": 1576,
+        "pid": 1552,
+        "real_cred": 2016,
+        "real_parent": 1568,
+        "signal": 2120,
+        "start_boottime": 1848,
+        "start_time": 1840,
+        "tasks": 1344,
+        "tgid": 1556,
+        "thread_node": 1728,
+        "thread_pid": 1656
+      }
+    },
+    "udp_hslot": {
+      "size": 16,
+      "fields": {
+        "count": 8,
+        "head": 0,
+        "nulls_head": 0
+      }
+    },
+    "udp_table": {
+      "size": 32,
+      "fields": {
+        "hash": 0,
+        "mask": 24
+      }
+    },
+    "upid": {
+      "size": 16,
+      "fields": {
+        "nr": 0,
+        "ns": 8
+      }
+    },
+    "xa_node": {
+      "size": 576,
+      "fields": {
+        "shift": 0,
+        "slots": 40
+      }
+    },
+    "xarray": {
+      "size": 16,
+      "fields": {
+        "xa_head": 8
+      }
+    }
+  }
+}

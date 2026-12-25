@@ -1,0 +1,6 @@
+Plainsight
+
+The three ioctl numbers and argument layouts in crates/broker/src/abi.rs are
+declared after worker/kernel/c/abi.h of virtax (https://github.com/boxd-sh/virtax),
+which is offered under "GPL-2.0-only OR MIT"; they are used here under the MIT
+licence, Copyright 2026 Azin Tech Operating Company B.V.
