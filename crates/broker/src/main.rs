@@ -9,6 +9,9 @@
 //! - kind 1, read: `pages` pages from byte `from` of the region.
 //! - kind 2, holds: `u32 count`, then `u64 from, u64 size` for each run of
 //!   pages in the region's own layer.
+//!
+//! `plainsight-broker --layers` prints the worker's record of which layers
+//! each machine's memory lies over, a file only root can read, and ends.
 
 mod abi;
 
@@ -25,6 +28,10 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+/// A private file of virtax's worker, of 0.1.21: its form may change.
+const RECORD: &str = "/var/lib/virtax/worker/held.json";
+const MOST_RECORD: u64 = 16 << 20;
+
 fn machine_id(text: &str) -> bool {
     text.strip_prefix("mch_").is_some_and(|rest| rest.len() == 20 && rest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
 }
@@ -32,8 +39,12 @@ fn machine_id(text: &str) -> bool {
 fn run() -> io::Result<()> {
     let mut arguments = std::env::args().skip(1);
     let (Some(machine), None) = (arguments.next(), arguments.next()) else {
-        return Err(io::Error::other("usage: plainsight-broker MACHINE-ID"));
+        return Err(io::Error::other("usage: plainsight-broker MACHINE-ID | --layers"));
     };
+    if machine == "--layers" {
+        let record = File::open(RECORD).map_err(|error| io::Error::new(error.kind(), format!("{RECORD}: {error}")))?;
+        return io::copy(&mut record.take(MOST_RECORD), &mut io::stdout()).map(|_| ());
+    }
     if !machine_id(&machine) {
         return Err(io::Error::other("that is not a machine's id"));
     }

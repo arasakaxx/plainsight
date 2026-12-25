@@ -43,6 +43,16 @@ impl<'a> Kernel<'a> {
         self.profile.field(of, name)
     }
 
+    pub fn size(&self, of: &str) -> Result<u64> {
+        self.profile.types.get(of).map(|of| of.size).ok_or_else(|| Error::Profile(format!("the profile has no type {of}")))
+    }
+
+    pub fn bytes<const N: usize>(&self, va: u64) -> Result<[u8; N]> {
+        let mut bytes = [0; N];
+        self.read(va, &mut bytes)?;
+        Ok(bytes)
+    }
+
     pub fn read(&self, va: u64, into: &mut [u8]) -> Result<()> {
         let mut done = 0;
         while done < into.len() {
@@ -56,15 +66,11 @@ impl<'a> Kernel<'a> {
     }
 
     pub fn u64(&self, va: u64) -> Result<u64> {
-        let mut bytes = [0; 8];
-        self.read(va, &mut bytes)?;
-        Ok(u64::from_le_bytes(bytes))
+        Ok(u64::from_le_bytes(self.bytes(va)?))
     }
 
     pub fn u32(&self, va: u64) -> Result<u32> {
-        let mut bytes = [0; 4];
-        self.read(va, &mut bytes)?;
-        Ok(u32::from_le_bytes(bytes))
+        Ok(u32::from_le_bytes(self.bytes(va)?))
     }
 
     /// The field `name` of the `of` at `va`, as eight bytes.

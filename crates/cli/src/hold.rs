@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use plainsight_core::{Error, Result};
 
-fn vx(arguments: &[&str]) -> Result<serde_json::Value> {
+pub fn vx(arguments: &[&str]) -> Result<serde_json::Value> {
     let output = Command::new("vx")
         .args(arguments)
         .arg("--json")
@@ -23,18 +23,32 @@ fn vx(arguments: &[&str]) -> Result<serde_json::Value> {
 pub struct Machine {
     pub id: String,
     pub name: String,
-    pub kind: String,
     pub phase: String,
+    /// How many guest services it has.
+    pub services: usize,
+}
+
+/// The machines of the cluster.
+pub fn machines() -> Result<Vec<Machine>> {
+    let list = vx(&["machine", "list"])?;
+    let text = |machine: &serde_json::Value, key: &str| machine.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+    let all = list.get("machines").and_then(|machines| machines.as_array());
+    let all = all.ok_or_else(|| Error::Source("vx machine list answered in a form that is not known".into()))?;
+    Ok(all
+        .iter()
+        .map(|machine| Machine {
+            id: text(machine, "id"),
+            name: text(machine, "name"),
+            phase: text(machine, "phase"),
+            services: machine.pointer("/inside/services").and_then(|services| services.as_array()).map_or(0, Vec::len),
+        })
+        .collect())
 }
 
 /// Finds a machine by its id or its name.
 pub fn find(wanted: &str) -> Result<Machine> {
-    let list = vx(&["machine", "list"])?;
-    let machines = list.get("machines").unwrap_or(&list).as_array().cloned().unwrap_or_default();
-    let text = |machine: &serde_json::Value, key: &str| machine.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_owned();
-    let mut found = machines
-        .iter()
-        .map(|machine| Machine { id: text(machine, "id"), name: text(machine, "name"), kind: text(machine, "kind"), phase: text(machine, "phase") })
+    let mut found = machines()?
+        .into_iter()
         .filter(|machine| machine.id == wanted || machine.name == wanted);
     match (found.next(), found.next()) {
         (Some(machine), None) => Ok(machine),

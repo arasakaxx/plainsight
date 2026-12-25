@@ -20,10 +20,14 @@ pub struct Process {
     pub inner_pid: u32,
     /// How deep that namespace is; 0 is the kernel's first.
     pub depth: u32,
+    /// The inode number of that namespace, as /proc/PID/ns/pid says it.
+    pub namespace: u32,
     pub parent: u32,
     pub uid: u32,
     pub state: State,
     pub kernel_thread: bool,
+    /// When it began, in nanoseconds since the kernel did.
+    pub started: u64,
     pub name: String,
     pub threads: Vec<Thread>,
     /// Where its task_struct is.
@@ -85,18 +89,11 @@ impl State {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Processes {
-    pub processes: Vec<Process>,
-    /// What did not hold together. A list with any may lack processes.
-    pub doubts: Vec<String>,
-}
-
 /// Walks a circular list from its head, checking that each entry points back
 /// to the one before it. A machine can be held still in the middle of a
 /// change to the list: then the walk also goes backwards from the head, so
 /// that what lies past the break is still found.
-fn list(kernel: &Kernel, head: u64, what: &str, doubts: &mut Vec<String>) -> Vec<u64> {
+pub(crate) fn list(kernel: &Kernel, head: u64, what: &str, doubts: &mut Vec<String>) -> Vec<u64> {
     let mut seen = HashSet::from([head]);
     let mut entries = Vec::new();
     let Err(broken) = follow(kernel, head, 0, 8, &mut seen, &mut entries) else {
@@ -132,22 +129,22 @@ fn follow(kernel: &Kernel, head: u64, on: u64, back: u64, seen: &mut HashSet<u64
     }
 }
 
-pub fn processes(kernel: &Kernel) -> Result<Processes> {
-    let mut all = Processes::default();
+pub fn processes(kernel: &Kernel, doubts: &mut Vec<String>) -> Result<Vec<Process>> {
+    let mut all = Vec::new();
     let tasks = kernel.field("task_struct", "tasks")?;
     let head = kernel.symbol("init_task")?.wrapping_add(tasks);
-    for entry in list(kernel, head, "the list of processes", &mut all.doubts) {
+    for entry in list(kernel, head, "the list of processes", doubts) {
         let task = entry.wrapping_sub(tasks);
-        match process(kernel, task, &mut all.doubts) {
-            Ok(process) => all.processes.push(process),
+        match process(kernel, task, doubts) {
+            Ok(process) => all.push(process),
             Err(error @ (Error::Budget { .. } | Error::Source(_) | Error::Profile(_))) => return Err(error),
-            Err(error) => all.doubts.push(format!("the task at {task:#x} cannot be read: {error}")),
+            Err(error) => doubts.push(format!("the task at {task:#x} cannot be read: {error}")),
         }
     }
-    all.processes.sort_by_key(|process| process.pid);
-    for pair in all.processes.windows(2) {
+    all.sort_by_key(|process: &Process| process.pid);
+    for pair in all.windows(2) {
         if pair[0].pid == pair[1].pid {
-            all.doubts.push(format!("two processes have the id {}", pair[0].pid));
+            doubts.push(format!("two processes have the id {}", pair[0].pid));
         }
     }
     Ok(all)
@@ -160,7 +157,7 @@ fn process(kernel: &Kernel, task: u64, doubts: &mut Vec<String>) -> Result<Proce
     if leader.tid != pid {
         return Err(Error::Invalid(format!("its id is {} and its group's {pid}", leader.tid)));
     }
-    let (inner_pid, depth) = inner(kernel, task)?;
+    let (inner_pid, depth, namespace) = inner(kernel, task)?;
     let parent = kernel.u64_at(task, "task_struct", "real_parent")?;
     let cred = kernel.u64_at(task, "task_struct", "real_cred")?;
     let signal = kernel.u64_at(task, "task_struct", "signal")?;
@@ -177,10 +174,12 @@ fn process(kernel: &Kernel, task: u64, doubts: &mut Vec<String>) -> Result<Proce
         pid,
         inner_pid,
         depth,
+        namespace,
         parent: kernel.u32_at(parent, "task_struct", "tgid")?,
         uid: kernel.u32_at(cred, "cred", "uid")?,
         state: leader.state,
         kernel_thread: kernel.u32_at(task, "task_struct", "flags")? & KERNEL_THREAD != 0,
+        started: kernel.u64_at(task, "task_struct", "start_boottime")?,
         name: leader.name,
         threads,
         task,
@@ -188,35 +187,41 @@ fn process(kernel: &Kernel, task: u64, doubts: &mut Vec<String>) -> Result<Proce
 }
 
 fn thread(kernel: &Kernel, task: u64) -> Result<Thread> {
-    let mut comm = [0; 16];
-    kernel.read(task.wrapping_add(kernel.field("task_struct", "comm")?), &mut comm)?;
-    let end = comm.iter().position(|byte| *byte == 0).unwrap_or(comm.len());
+    let comm: [u8; 16] = kernel.bytes(task.wrapping_add(kernel.field("task_struct", "comm")?))?;
     Ok(Thread {
         tid: kernel.u32_at(task, "task_struct", "pid")?,
         inner_tid: inner(kernel, task)?.0,
         state: State::of(kernel.u32_at(task, "task_struct", "__state")?, kernel.u32_at(task, "task_struct", "exit_state")?),
-        name: String::from_utf8_lossy(&comm[..end]).into_owned(),
+        name: text(&comm),
     })
 }
 
-/// The task's id in its innermost namespace, and how deep that is.
-fn inner(kernel: &Kernel, task: u64) -> Result<(u32, u32)> {
+/// The words up to the first zero byte.
+pub(crate) fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes.split(|byte| *byte == 0).next().unwrap_or_default()).into_owned()
+}
+
+/// The task's id in its innermost namespace, how deep that is, and its number.
+fn inner(kernel: &Kernel, task: u64) -> Result<(u32, u32, u32)> {
     let pid = kernel.u64_at(task, "task_struct", "thread_pid")?;
     if pid == 0 {
         // A task that is gone but for its last references.
-        return Ok((0, 0));
+        return Ok((0, 0, 0));
     }
     let depth = kernel.u32_at(pid, "pid", "level")?;
     if depth > DEEPEST {
         return Err(Error::Invalid(format!("its namespaces would be {depth} deep")));
     }
     let numbers = pid.wrapping_add(kernel.field("pid", "numbers")?);
-    let size = kernel.profile.types.get("upid").map(|upid| upid.size).ok_or_else(|| Error::Profile("the profile has no upid".into()))?;
-    let own = kernel.u32(numbers.wrapping_add(u64::from(depth) * size).wrapping_add(kernel.field("upid", "nr")?))?;
+    let size = kernel.size("upid")?;
+    let last = numbers.wrapping_add(u64::from(depth) * size);
+    let own = kernel.u32_at(last, "upid", "nr")?;
+    let namespace = kernel.u64_at(last, "upid", "ns")?;
+    let number = kernel.u32(namespace.wrapping_add(kernel.field("pid_namespace", "ns")?).wrapping_add(kernel.field("ns_common", "inum")?))?;
     if kernel.u32(numbers.wrapping_add(kernel.field("upid", "nr")?))? != kernel.u32_at(task, "task_struct", "pid")? {
         return Err(Error::Invalid("its ids disagree".into()));
     }
-    Ok((own, depth))
+    Ok((own, depth, number))
 }
 
 #[cfg(test)]
@@ -245,12 +250,14 @@ mod tests {
             r#"{"banner": "", "image_sha256": "", "source": "made up for tests",
             "symbols": {"init_task": "0xffff888000002000"},
             "types": {
-              "task_struct": {"size": 1024, "fields": {"__state": 0, "exit_state": 4, "flags": 8, "pid": 12, "tgid": 16, "tasks": 24,
+              "task_struct": {"size": 1024, "fields": {"__state": 0, "exit_state": 4, "flags": 8, "pid": 12, "tgid": 16, "tasks": 24, "start_boottime": 0,
                 "real_parent": 40, "thread_pid": 48, "real_cred": 56, "signal": 64, "thread_node": 72, "comm": 88}},
               "signal_struct": {"size": 16, "fields": {"thread_head": 0}},
               "cred": {"size": 8, "fields": {"uid": 0}},
               "pid": {"size": 64, "fields": {"level": 0, "numbers": 8}},
-              "upid": {"size": 16, "fields": {"nr": 0, "ns": 8}}}}"#,
+              "upid": {"size": 16, "fields": {"nr": 0, "ns": 8}},
+              "pid_namespace": {"size": 8, "fields": {"ns": 0}},
+              "ns_common": {"size": 8, "fields": {"inum": 0}}}}"#,
         )
         .unwrap()
     }
@@ -284,18 +291,28 @@ mod tests {
             put(&mut bytes, at + 0x100, u64::from(n > 0));
             put(&mut bytes, at + 0x108, n);
             put(&mut bytes, at + 0x118, n + 100);
+            put(&mut bytes, at + 0x110, DIRECT + at + 0x380);
+            put(&mut bytes, at + 0x120, DIRECT + at + 0x380);
+            put(&mut bytes, at + 0x380, 700 + n);
             put(&mut bytes, at + 0x200, 1000 + n);
         }
         bytes
     }
 
-    fn walk(bytes: Vec<u8>) -> Result<Processes> {
-        let memory = Memory::new(Box::new(Flat::new(Cursor::new(bytes)).unwrap()), 1000);
-        let profile = profile();
-        processes(&Kernel::new(&memory, &profile, 0, Levels::Four, 0, 0, DIRECT, 0))
+    struct Found {
+        processes: Vec<Process>,
+        doubts: Vec<String>,
     }
 
-    fn ids(found: &Processes) -> Vec<u32> {
+    fn walk(bytes: Vec<u8>) -> Result<Found> {
+        let memory = Memory::new(Box::new(Flat::new(Cursor::new(bytes)).unwrap()), 1000);
+        let profile = profile();
+        let mut doubts = Vec::new();
+        let processes = processes(&Kernel::new(&memory, &profile, 0, Levels::Four, 0, 0, DIRECT, 0), &mut doubts)?;
+        Ok(Found { processes, doubts })
+    }
+
+    fn ids(found: &Found) -> Vec<u32> {
         found.processes.iter().map(|process| process.pid).collect()
     }
 
@@ -305,7 +322,7 @@ mod tests {
         assert_eq!(found.doubts, Vec::<String>::new());
         assert_eq!(ids(&found), [1, 2, 3, 4]);
         let third = &found.processes[2];
-        assert_eq!((third.inner_pid, third.depth, third.uid, third.name.as_str(), third.threads.len()), (103, 1, 1003, "some", 1));
+        assert_eq!((third.inner_pid, third.depth, third.namespace, third.uid, third.name.as_str(), third.threads.len()), (103, 1, 703, 1003, "some", 1));
     }
 
     /// Held still between the two writes of a removal, or the four of an

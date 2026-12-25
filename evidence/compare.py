@@ -10,8 +10,11 @@ are left out. With --whole it was taken in the first namespace.
 
 The asking shell and what it started are left out of TRUTH; a process it left
 behind in neither list is not looked for. Everything else must be the same on
-both sides: id, parent, user, state, threads and name.
+both sides: id, parent, user, state, threads and name; and of
+each listening TCP and bound UDP socket: address, port, peer, network
+namespace, user and the processes that have it open.
 """
+import ipaddress
 import json
 import sys
 
@@ -19,8 +22,20 @@ whole = "--whole" in sys.argv
 answer, truth = [a for a in sys.argv[1:] if not a.startswith("--")]
 lines = open(truth, errors="replace").read().split("\n")
 asker = int(lines[0].split()[1])
+mine = int(lines[0].split("[")[1].rstrip("]"))
 said = {}
+tables, owners, namespace = [], {}, None
 for line in filter(None, lines[1:]):
+    word = line.split()
+    if word[0] == "netns":
+        namespace = int(word[1].split("[")[1].rstrip("]"))
+        continue
+    if word[0] == "sock":
+        tables.append((namespace, *word[1:]))
+        continue
+    if word[0] == "open":
+        owners.setdefault(int(word[2].split("[")[1].rstrip("]")), set()).add(int(word[1]))
+        continue
     pid, parent, uid, state, threads, name = line.split(" ", 5)
     said[int(pid)] = (int(parent), int(uid), state, int(threads), name)
 asking = {asker}
@@ -31,10 +46,11 @@ for pid in asking:
 
 answer = json.load(open(answer))
 LETTER = dict(running="R", sleeping="S", waiting="D", idle="I", stopped="T", traced="t", zombie="Z", dead="X", other="?")
-inner = {0: 0} | {p["pid"]: p["inner_pid"] if p["depth"] else 0 for p in answer["processes"]}
-seen = {}
+inner = {0: 0} | {p["pid"]: p["inner_pid"] if p["namespace"] == mine else 0 for p in answer["processes"]}
+seen, others = {}, 0
 for p in answer["processes"]:
-    if p["pid"] == 0 or not (whole or p["depth"]):
+    if not whole and p["namespace"] != mine:
+        others += 1
         continue
     pid, parent = (p["pid"], p["parent"]) if whole else (p["inner_pid"], inner.get(p["parent"], 0))
     name, state = p["name"], LETTER[p["state"]]
@@ -56,6 +72,34 @@ for pid in sorted(said.keys() | seen.keys()):
     if said.get(pid) != seen.get(pid):
         failed = True
         print("DIFFERS", pid, "the machine says", said.get(pid), "- plainsight says", seen.get(pid))
+
+
+def address(text):
+    """An address as /proc/net has it: words of the machine's own order."""
+    ip, port = text.split(":")
+    words = b"".join(bytes.fromhex(ip[i : i + 8])[::-1] for i in range(0, len(ip), 8))
+    return str(ipaddress.ip_address(words)), int(port, 16)
+
+
+there = set()
+for namespace, table, local, remote, state, uid, inode in tables:
+    if table.startswith("tcp") and state != "0A":
+        continue
+    peer = address(remote)
+    pids = tuple(sorted(owners.get(int(inode), set()) - asking))
+    there.add((table[:3], *address(local), peer if peer[1] else None, namespace, int(uid), pids))
+here = set()
+for s in answer["sockets"]:
+    pids = tuple(sorted(pid if whole else inner[pid] for pid in s["pids"] if whole or inner[pid]))
+    peer = (s["peer"][0], s["peer"][1]) if s.get("peer") else None
+    here.add((s["protocol"], s["address"], s["port"], peer, s["namespace"], s["uid"], pids))
+# Those of a namespace no process the machine can see is in are not in TRUTH.
+unseen = {s for s in here if s[4] not in {t[0] for t in tables} | {int(w.split("[")[1].rstrip("]")) for w in lines if w.startswith("netns")}}
+here -= unseen
+for one in sorted(there ^ here, key=str):
+    failed = True
+    print("SOCKET DIFFERS", one, "only the machine says" if one in there else "only plainsight says")
+print(f"{len(there)} sockets in the machine, {len(here)} from its memory" + (f", and {len(unseen)} it cannot see" if unseen else ""))
 sentinels = [pid for pid, p in said.items() if p[4].startswith("sent-") and seen.get(pid) == p]
-print(f"{len(said)} processes in the machine, {len(seen)} from its memory, {len(sentinels)} sentinels the same: {'DIFFERENT' if failed else 'THE SAME'}")
-sys.exit(failed or len(sentinels) != 3)
+print(f"{len(said)} processes in the machine, {len(seen)} from its memory and {others} it cannot see, {len(sentinels)} sentinels the same: {'DIFFERENT' if failed else 'THE SAME'}")
+sys.exit(failed or (len(sentinels) != 3 and "--any-sentinels" not in sys.argv))

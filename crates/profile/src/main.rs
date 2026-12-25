@@ -14,7 +14,7 @@ use plainsight_core::profile::{Hex, Profile, Type};
 const SYMBOLS: &[&str] = &[
     "_text", "_end", "linux_banner", "phys_base", "init_top_pgt", "pgdir_shift", "page_offset_base", "vmalloc_base",
     "vmemmap_base", "init_task", "init_pid_ns", "init_net", "net_namespace_list", "tcp_hashinfo", "udp_table", "modules",
-    "init_uts_ns", "__per_cpu_offset", "saved_command_line",
+    "init_uts_ns", "__per_cpu_offset", "saved_command_line", "socket_file_ops",
 ];
 
 const TYPES: &[(&str, &[&str])] = &[

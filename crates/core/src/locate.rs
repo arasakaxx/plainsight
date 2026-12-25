@@ -42,7 +42,9 @@ pub fn locate<'a>(memory: &'a Memory, profile: &'a Profile) -> Result<Kernel<'a>
     }))
 }
 
-fn at<'a>(memory: &'a Memory, profile: &'a Profile, text: u64) -> Result<Kernel<'a>> {
+/// Checks that the kernel is at `text`, where another machine of the same
+/// family has it, without looking for it.
+pub fn at<'a>(memory: &'a Memory, profile: &'a Profile, text: u64) -> Result<Kernel<'a>> {
     let linked = profile.symbol("_text")?;
     let physical = |name: &str| -> Result<u64> { Ok(text + profile.symbol(name)?.wrapping_sub(linked)) };
     let phys_base = memory.u64(physical("phys_base")?)?;

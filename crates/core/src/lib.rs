@@ -4,11 +4,15 @@
 #![forbid(unsafe_code)]
 
 pub mod error;
+pub mod family;
 pub mod kernel;
 pub mod locate;
 pub mod mem;
+pub mod modules;
+pub mod net;
 pub mod paging;
 pub mod profile;
+pub mod snapshot;
 pub mod tasks;
 
 pub use error::{Error, Result};

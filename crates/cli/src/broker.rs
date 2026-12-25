@@ -1,6 +1,7 @@
 //! The other end of `plainsight-broker`: a machine's pages, asked for one
 //! group at a time.
 
+use std::collections::BTreeMap;
 use std::io::{BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
@@ -24,21 +25,61 @@ fn failed(error: std::io::Error) -> Error {
     Error::Source(format!("the broker went away: {error}"))
 }
 
+fn command() -> Result<Command> {
+    let program = std::env::current_exe()
+        .ok()
+        .and_then(|path| Some(path.parent()?.join("plainsight-broker")))
+        .ok_or_else(|| Error::Source("cannot tell where this program is".into()))?;
+    let mut command = Command::new("sudo");
+    command.arg("--").arg(program);
+    Ok(command)
+}
+
+/// What one machine's memory lies over, as the worker last wrote it down.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Layers {
+    pub region: String,
+    /// The layers it shares, from the bottom.
+    pub under: Vec<String>,
+    pub own: String,
+}
+
+/// The layers of every machine on this worker, by its id. The record is
+/// virtax's own and not made for others: it is only a hint, compared with
+/// what the host module says before it is used, and a machine whose entry is
+/// not of the form known is left out.
+pub fn layers() -> Result<BTreeMap<String, Layers>> {
+    let output = command()?.arg("--layers").stdin(Stdio::null()).output().map_err(|error| Error::Source(format!("sudo: {error}")))?;
+    if !output.status.success() {
+        return Err(Error::Source(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
+    }
+    let record: BTreeMap<String, serde_json::Value> =
+        serde_json::from_slice(&output.stdout).map_err(|error| Error::Source(format!("the worker's record is not of the form known: {error}")))?;
+    let one = |machine: &serde_json::Value| -> Option<Layers> {
+        // One region, whole, and none the worker is itself unsure of.
+        let [region] = machine.get("regions")?.as_array()?.as_slice() else { return None };
+        if region.get("at")?.as_u64()? != 0 || region.get("unsure").is_some_and(|unsure| unsure != false) {
+            return None;
+        }
+        let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
+        Some(Layers {
+            region: text(region.get("name")?)?,
+            under: region.get("under")?.as_array()?.iter().map(text).collect::<Option<_>>()?,
+            own: text(region.get("own")?)?,
+        })
+    };
+    Ok(record.iter().filter_map(|(id, machine)| Some((id.clone(), one(machine)?))).collect())
+}
+
 impl Broker {
     /// Starts the broker for one machine, as root through sudo.
     pub fn start(machine: &str) -> Result<Self> {
-        let program = std::env::current_exe()
-            .ok()
-            .and_then(|path| Some(path.parent()?.join("plainsight-broker")))
-            .ok_or_else(|| Error::Source("cannot tell where this program is".into()))?;
-        let mut child = Command::new("sudo")
-            .arg("--")
-            .arg(&program)
+        let mut child = command()?
             .arg(machine)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .map_err(|error| Error::Source(format!("sudo {}: {error}", program.display())))?;
+            .map_err(|error| Error::Source(format!("sudo: {error}")))?;
         let input = child.stdin.take();
         let mut output = BufReader::with_capacity(1 << 20, child.stdout.take().expect("it was piped"));
         let mut regions = Vec::new();
@@ -110,6 +151,18 @@ impl Live {
             [] => Err(Error::Source("the machine has no memory on this worker: it is stopped, hibernated, or runs on another".into())),
             more => Err(Error::Source(format!("the machine's memory is in {} regions, which is not supported yet", more.len()))),
         }
+    }
+}
+
+impl Live {
+    /// The runs of pages in the machine's own layer, when the record and the
+    /// host module agree on which layer that is.
+    pub fn own(&mut self, layers: &Layers) -> Result<Vec<(u64, u64)>> {
+        let region = &self.0.regions[0];
+        if (&region.name, &region.own) != (&layers.region, &layers.own) {
+            return Err(Error::Source("the worker's record and the host module disagree on the machine's own layer".into()));
+        }
+        self.0.holds(0)
     }
 }
 

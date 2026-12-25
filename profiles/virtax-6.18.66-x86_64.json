@@ -18,6 +18,7 @@
     "pgdir_shift": "0xffffffff82d7922c",
     "phys_base": "0xffffffff83038010",
     "saved_command_line": "0xffffffff82d74028",
+    "socket_file_ops": "0xffffffff8277b020",
     "tcp_hashinfo": "0xffffffff83d9ce00",
     "udp_table": "0xffffffff83321c00",
     "vmalloc_base": "0xffffffff82d79218",

@@ -1,71 +1,91 @@
+//! What virtax machines run, read out of their memory from outside them.
+
 mod broker;
 mod hold;
+mod manifest;
+mod read;
+mod view;
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
+use std::os::unix::fs::FileExt;
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use plainsight_core::locate::locate;
-use plainsight_core::mem::{Flat, Memory, PAGE, PagesFile, PhysMem, write_pages};
-use plainsight_core::profile::Profile;
-use plainsight_core::tasks::{Processes, processes};
+use plainsight_core::mem::{Memory, PAGE, write_pages};
+use plainsight_core::snapshot::{Difference, Snapshot};
 use plainsight_core::{Error, Result};
+use serde::Serialize;
 
-const PROFILES: &[&str] = &[include_str!("../../../profiles/virtax-6.18.66-x86_64.json")];
+use crate::manifest::Manifest;
+use crate::read::{Family, How, let_go, open, read};
 
 const USAGE: &str = "\
-Reads what a virtax machine is running out of its memory, from outside it.
+What a virtax machine runs, read out of its memory from outside it.
 
-usage: plainsight ps MACHINE [--live] [--json]     its processes
-       plainsight dump MACHINE FILE [--live]       its memory, into a file
-  MACHINE  a machine's id or name, or file:PATH, a dump or a capture
-  --live   do not pause the machine while it is read
-  --keep FILE  also keep the pages that were read
+  plainsight ps MACHINE            its processes (--threads: their threads too)
+  plainsight ss MACHINE            its listening TCP and bound UDP sockets
+  plainsight lsmod MACHINE         its kernel's modules
+  plainsight capture MACHINE       captures a point, and keeps a manifest of what is inside it
+  plainsight show POINT            what is inside a point, from its manifest; starts nothing
+  plainsight family POINT|MACHINE  every machine from one point, and how each differs from it
+  plainsight dump MACHINE FILE     its memory, into a file
+
+MACHINE is an id or a name, or file:PATH for a dump.
+
+  --json           print the answer as JSON
+  --live           read the machine while it runs, without pausing it
+  --keep FILE      keep the pages that were read (ps, ss, lsmod)
+  --name NAME      what to call the point (capture)
+  --no-label       do not write the manifest's hash on the point (capture)
+  --without-hooks  capture a machine that has guest services: their before-capture hook is NOT called
+
+It ends with 0, with 3 when something it read did not hold together (each such
+thing is a DOUBT in the answer), and with 1 when it could not answer.
 ";
 
-/// The longest a machine is held still.
-const MOST_HELD: Duration = Duration::from_secs(20);
-
-fn most_held() -> Duration {
-    // Shorter for the test of what happens when the time is up.
-    let asked = std::env::var("PLAINSIGHT_MOST_HELD_MS").ok().and_then(|text| text.parse().ok()).map(Duration::from_millis);
-    asked.map_or(MOST_HELD, |asked| asked.min(MOST_HELD))
-}
-/// The most pages a walk may read: 1 GiB.
-const MOST_PAGES: u64 = 1 << 18;
-
+#[derive(Default)]
 struct Options {
     live: bool,
     json: bool,
     threads: bool,
+    no_label: bool,
+    without_hooks: bool,
     keep: Option<String>,
+    name: Option<String>,
     rest: Vec<String>,
 }
 
 fn main() -> ExitCode {
     match run() {
         Ok(true) => ExitCode::SUCCESS,
-        // An answer was given, but something in it did not hold together.
         Ok(false) => ExitCode::from(3),
         Err(error) => {
-            eprintln!("plainsight: {error}");
+            eprintln!("plainsight: {}", error.to_string().chars().map(|c| if c.is_control() && c != '\n' { '\u{fffd}' } else { c }).collect::<String>());
             ExitCode::FAILURE
         }
     }
 }
 
 fn run() -> Result<bool> {
-    let mut options = Options { live: false, json: false, threads: false, keep: None, rest: Vec::new() };
+    let mut options = Options::default();
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
+        let mut value = || arguments.next().map(Some).ok_or_else(|| Error::Source(format!("{argument} needs a value")));
         match argument.as_str() {
             "--live" => options.live = true,
             "--json" => options.json = true,
             "--threads" => options.threads = true,
-            "--keep" => options.keep = arguments.next(),
+            "--no-label" => options.no_label = true,
+            "--without-hooks" => options.without_hooks = true,
+            "--keep" => options.keep = value()?,
+            "--name" => options.name = value()?,
             "--help" | "-h" => {
                 print!("{USAGE}");
+                return Ok(true);
+            }
+            "--version" => {
+                println!("plainsight {}", env!("CARGO_PKG_VERSION"));
                 return Ok(true);
             }
             other if other.starts_with("--") => return Err(Error::Source(format!("no such option: {other}\n\n{USAGE}"))),
@@ -74,136 +94,230 @@ fn run() -> Result<bool> {
     }
     let words: Vec<&str> = options.rest.iter().map(String::as_str).collect();
     match words.as_slice() {
-        ["ps", machine] => ps(machine, &options),
+        [what @ ("ps" | "ss" | "lsmod"), machine] => list(what, machine, &options),
         ["dump", machine, file] => dump(machine, file, &options),
+        ["capture", machine] => capture(machine, &options),
+        ["show", point] => show(point, &options),
+        ["family", of] => family(of, &options),
         ["watchdog", machine, most] => {
-            hold::watch(machine, Duration::from_millis(most.parse().map_err(|_| Error::Source("not a time".into()))?)).map(|time_up| {
-                if time_up { std::process::exit(hold::TIME_UP.into()) } else { true }
-            })
+            let most = Duration::from_millis(most.parse().map_err(|_| Error::Source("not a time".into()))?);
+            if hold::watch(machine, most)? {
+                std::process::exit(hold::TIME_UP.into());
+            }
+            Ok(true)
         }
         _ => Err(Error::Source(USAGE.into())),
     }
 }
 
-struct Opened {
-    source: Box<dyn PhysMem>,
-    held: Option<hold::Held>,
-    since: Instant,
-    paused: &'static str,
+fn json(answer: &impl Serialize) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(answer).map_err(|error| Error::Source(error.to_string()))?);
+    Ok(())
 }
 
-fn open(machine: &str, options: &Options) -> Result<Opened> {
-    if let Some(path) = machine.strip_prefix("file:") {
-        let open = || File::open(path).map_err(|error| Error::Source(format!("{path}: {error}")));
-        let source: Box<dyn PhysMem> = match PagesFile::open(open()?) {
-            Ok(pages) => Box::new(pages),
-            Err(_) => Box::new(Flat::new(open()?).map_err(|error| Error::Source(format!("{path}: {error}")))?),
-        };
-        return Ok(Opened { source, held: None, since: Instant::now(), paused: "a file" });
+fn list(what: &str, machine: &str, options: &Options) -> Result<bool> {
+    #[derive(Serialize)]
+    struct Answer<'a> {
+        how: &'a How,
+        #[serde(flatten)]
+        snapshot: &'a Snapshot,
     }
-    let machine = hold::find(machine)?;
-    // The broker first: a machine that cannot be read is not paused for it.
-    let live = broker::Live::new(broker::Broker::start(&machine.id)?)?;
-    let since = Instant::now();
-    let held = if options.live { None } else { hold::Held::pause(&machine, most_held())? };
-    let paused = match (&held, options.live) {
-        (Some(_), _) => "paused for this",
-        (None, false) => "found paused",
-        (None, true) => "running while read",
-    };
-    Ok(Opened { source: Box::new(live), held, since, paused })
-}
-
-fn ps(machine: &str, options: &Options) -> Result<bool> {
-    let opened = open(machine, options)?;
-    let read = Instant::now();
-    let memory = Memory::new(opened.source, MOST_PAGES);
-    let profiles = PROFILES.iter().map(|text| Profile::parse(text)).collect::<Result<Vec<_>>>()?;
-    let mut answer = Err(Error::NoKernel("no profiles".into()));
-    let mut found = String::new();
-    for profile in &profiles {
-        answer = locate(&memory, profile).and_then(|kernel| {
-            found = format!("{} levels, slid by {:#x}, loaded at {:#x}", kernel.levels.count(), kernel.slide, kernel.text);
-            processes(&kernel)
-        });
-        if !matches!(answer, Err(Error::NoKernel(_))) {
-            break;
-        }
-    }
-    let took = read.elapsed();
-    let let_go = opened.held.and_then(|held| held.resume().err()).map(|error| error.to_string());
-    let held_for = opened.since.elapsed();
-    if let Some(path) = &options.keep {
-        keep(path, memory.size(), false, &memory)?;
-    }
-    let mut answer = answer?;
-    if let Some(why) = let_go {
-        answer.doubts.push(why);
-    }
+    let (snapshot, how) = read(open(machine, options.live)?, None, options.keep.as_deref())?;
     if options.json {
-        println!("{}", serde_json::to_string_pretty(&answer).map_err(|error| Error::Source(error.to_string()))?);
+        json(&Answer { how: &how, snapshot: &snapshot })?;
     } else {
-        show(&answer, options.threads);
+        match what {
+            "ps" => view::processes(&snapshot.processes, options.threads),
+            "ss" => view::sockets(&snapshot),
+            _ => view::modules(&snapshot.modules),
+        }
+        view::doubts(&snapshot.doubts);
+    }
+    eprintln!("{} processes; {}", snapshot.processes.len(), view::how(&how));
+    Ok(snapshot.doubts.is_empty())
+}
+
+fn capture(machine: &str, options: &Options) -> Result<bool> {
+    let machine = hold::find(machine)?;
+    if machine.services > 0 && !options.without_hooks {
+        return Err(Error::Source(format!(
+            "{} has guest services, and virtax calls their before-capture hook only on a machine that runs, while this pauses it first. \
+             Give --without-hooks to capture it all the same, without the hook",
+            machine.name
+        )));
+    }
+    let before = broker::layers()?.remove(&machine.id);
+    let opened = read::open_machine(&machine, false)?;
+    let (held, since, state) = (opened.held, opened.since, opened.state);
+    // It stays held still until the point is captured, so that the manifest
+    // and the point are of one moment.
+    let taken = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
+    let (snapshot, mut how) = read(read::Opened { source: Box::new(opened.source), held: None, since, state }, None, None)?;
+    let mut arguments = vec!["machine", "capture", &machine.id];
+    if let Some(name) = &options.name {
+        arguments.extend(["--name", name]);
+    }
+    let point = hold::vx(&arguments);
+    let wrong = let_go(held, since, &mut how);
+    let point = point?;
+    if let Some(wrong) = wrong {
+        return Err(Error::Source(format!("no manifest was written for the point {}: {wrong}", point["id"])));
+    }
+    let point = point["id"].as_str().ok_or_else(|| Error::Source("vx machine capture named no point".into()))?.to_owned();
+    // The layer that was the machine's own is the point's now, on top of
+    // those under it; anything else means more happened than this capture.
+    let layers = match (before, broker::layers()?.remove(&machine.id)) {
+        (Some(before), Some(after)) if after.under.split_last() == Some((&before.own, &before.under)) => Some(after.under),
+        _ => None,
+    };
+    let manifest = Manifest { plainsight: 1, point, machine: machine.id, machine_name: machine.name, taken, layers, how, snapshot };
+    let path = manifest.keep(!options.no_label)?;
+    if options.json {
+        json(&manifest)?;
+    } else {
+        println!("{}", manifest.point);
     }
     eprintln!(
-        "{} processes; {} pages read in {:.1} ms; {}, {:.0} ms in all; {found}",
-        answer.processes.len(),
-        memory.pages_read(),
-        took.as_secs_f64() * 1e3,
-        opened.paused,
-        held_for.as_secs_f64() * 1e3,
+        "{} processes, {} sockets and {} modules are in {}; {}",
+        manifest.snapshot.processes.len(),
+        manifest.snapshot.sockets.len(),
+        manifest.snapshot.modules.len(),
+        path.display(),
+        view::how(&manifest.how)
     );
-    Ok(answer.doubts.is_empty())
+    if options.without_hooks {
+        eprintln!("the before-capture hook of its guest services was not called");
+    }
+    Ok(manifest.snapshot.doubts.is_empty())
 }
 
-/// A name as the guest wrote it, with nothing that would move the cursor.
-fn plain(name: &str) -> String {
-    name.chars().map(|c| if c.is_control() { '\u{fffd}' } else { c }).collect()
+fn show(point: &str, options: &Options) -> Result<bool> {
+    let manifest = Manifest::of(point)?;
+    if options.json {
+        json(&manifest)?;
+    } else {
+        println!("{point}, captured of {} ({}) on {}\n", view::plain(&manifest.machine_name), manifest.machine, view::moment(manifest.taken));
+        view::processes(&manifest.snapshot.processes, options.threads);
+        println!();
+        view::sockets(&manifest.snapshot);
+        println!();
+        view::modules(&manifest.snapshot.modules);
+        view::doubts(&manifest.snapshot.doubts);
+    }
+    Ok(manifest.snapshot.doubts.is_empty())
 }
 
-fn show(answer: &Processes, threads: bool) {
-    println!("{:>7} {:>7} {:>7} {:>6} S {:>4} NAME", "PID", "INSIDE", "PARENT", "UID", "THR");
-    for process in &answer.processes {
-        let inside = if process.depth == 0 { "-".into() } else { process.inner_pid.to_string() };
-        let name = plain(&process.name);
-        let name = if process.kernel_thread { format!("[{name}]") } else { name };
-        println!(
-            "{:>7} {inside:>7} {:>7} {:>6} {} {:>4} {name}",
-            process.pid,
-            process.parent,
-            process.uid,
-            process.state.letter(),
-            process.threads.len()
-        );
-        if threads {
-            for thread in process.threads.iter().filter(|thread| thread.tid != process.pid) {
-                println!("{:>7} {:>7} {:>7} {:>6} {} {:>4} {}", thread.tid, thread.inner_tid, "", "", thread.state.letter(), "", plain(&thread.name));
+#[derive(Serialize)]
+struct MemberAnswer {
+    machine: String,
+    name: String,
+    how: Option<How>,
+    /// Against the point's manifest, when there is one.
+    difference: Option<Difference>,
+    snapshot: Option<Snapshot>,
+    failed: Option<String>,
+}
+
+fn family(of: &str, options: &Options) -> Result<bool> {
+    if options.live {
+        return Err(Error::Source("a family is read of machines held still: which pages are a machine's own changes while it runs".into()));
+    }
+    let point = if of.starts_with("pnt_") { Some(Manifest::of(of)?) } else { None };
+    let machines = hold::machines()?;
+    let recorded = broker::layers()?;
+    let under = match &point {
+        Some(point) => point.layers.clone().ok_or_else(|| Error::Source("the manifest does not say which layers the point is".into()))?,
+        None => recorded
+            .get(&hold::find(of)?.id)
+            .map(|layers| layers.under.clone())
+            .ok_or_else(|| Error::Source(format!("the worker's record does not say what the memory of {of} lies over")))?,
+    };
+    if under.is_empty() {
+        return Err(Error::Source(format!("{of} was not started from a point, and none was captured of it: it has no family")));
+    }
+    let mut family = Family::default();
+    let mut answers = Vec::new();
+    let mut elsewhere = Vec::new();
+    for machine in machines {
+        let Some(layers) = recorded.get(&machine.id) else { continue };
+        if layers.under != under {
+            // From the same point, but captured, hibernated or moved since:
+            // what it changed before that is not in its own layer now, so
+            // what it reads of the family would not be the family's.
+            if layers.under.starts_with(&under) {
+                elsewhere.push(machine);
             }
+            continue;
+        }
+        let read = family.read(&machine, layers);
+        answers.push(answer(machine, read, point.as_ref()));
+    }
+    for machine in elsewhere {
+        let read = open(&machine.id, false).and_then(|opened| read(opened, None, None));
+        answers.push(answer(machine, read, point.as_ref()));
+    }
+    let well = answers.iter().all(|answer| answer.failed.is_none() && answer.snapshot.as_ref().is_some_and(|snapshot| snapshot.doubts.is_empty()));
+    if options.json {
+        json(&answers)?;
+        return Ok(well);
+    }
+    for answer in &answers {
+        println!("{} {}", answer.machine, view::plain(&answer.name));
+        if let Some(why) = &answer.failed {
+            println!("    could not be read: {}", view::plain(why));
+        }
+        let (Some(how), Some(snapshot)) = (&answer.how, &answer.snapshot) else { continue };
+        if let (Some(difference), Some(point)) = (&answer.difference, &point) {
+            view::difference(difference, &point.snapshot, snapshot);
+        }
+        view::doubts(&snapshot.doubts);
+        let held = how.held_ms.unwrap_or_default();
+        match &how.family {
+            Some(pages) => println!(
+                "      {} pages read of the {} in its own layer, {} read for the family, {} known already; kernel {}; held still for {held:.0} ms",
+                pages.read_of_own_layer,
+                pages.own_layer,
+                pages.read_for_the_family,
+                pages.known_already,
+                if how.looked_for { "looked for" } else { "where the family has it" }
+            ),
+            None => println!("      read whole, {} pages: it was captured, hibernated or moved since; held still for {held:.0} ms", how.pages_read),
         }
     }
-    for doubt in &answer.doubts {
-        println!("DOUBT: {doubt}");
+    let looked = answers.iter().filter(|answer| answer.how.as_ref().is_some_and(|how| how.looked_for)).count();
+    eprintln!("{} machines; the kernel was looked for {looked} times", answers.len());
+    Ok(well)
+}
+
+fn answer(machine: hold::Machine, read: Result<(Snapshot, How)>, point: Option<&Manifest>) -> MemberAnswer {
+    let (machine, name) = (machine.id, machine.name);
+    match read {
+        Ok((snapshot, how)) => {
+            let difference = point.map(|point| Difference::between(&point.snapshot, &snapshot));
+            MemberAnswer { machine, name, how: Some(how), difference, snapshot: Some(snapshot), failed: None }
+        }
+        Err(error) => MemberAnswer { machine, name, how: None, difference: None, snapshot: None, failed: Some(error.to_string()) },
     }
 }
 
-fn keep(path: &str, size: u64, whole: bool, memory: &Memory) -> Result<()> {
+pub fn keep(path: &str, memory: &Memory) -> Result<()> {
     let failed = |error: std::io::Error| Error::Source(format!("{path}: {error}"));
     let pages = memory.read_so_far();
-    write_pages(BufWriter::new(File::create(path).map_err(failed)?), size, whole, pages.iter().map(|(offset, page)| (*offset, &**page))).map_err(failed)
+    write_pages(BufWriter::new(File::create(path).map_err(failed)?), memory.size(), false, pages.iter().map(|(offset, page)| (*offset, &**page))).map_err(failed)
 }
 
 fn dump(machine: &str, path: &str, options: &Options) -> Result<bool> {
-    let mut opened = open(machine, options)?;
+    const GROUP: u64 = 256 * PAGE;
+    let mut opened = open(machine, options.live)?;
     let failed = |error: std::io::Error| Error::Source(format!("{path}: {error}"));
     let file = File::create(path).map_err(failed)?;
     let size = opened.source.size();
     file.set_len(size).map_err(failed)?;
-    let mut group = vec![0; 256 * PAGE as usize];
+    let mut group = vec![0; GROUP as usize];
     let mut kept = 0u64;
     let result = (|| {
-        use std::os::unix::fs::FileExt;
-        for from in (0..size).step_by(group.len()) {
-            let group = &mut group[..(size - from).min(256 * PAGE) as usize];
+        for from in (0..size).step_by(GROUP as usize) {
+            let group = &mut group[..(size - from).min(GROUP) as usize];
             opened.source.pages(from, group)?;
             for (n, page) in group.chunks(PAGE as usize).enumerate() {
                 if page.iter().any(|byte| *byte != 0) {
@@ -214,10 +328,11 @@ fn dump(machine: &str, path: &str, options: &Options) -> Result<bool> {
         }
         (&file).flush().map_err(failed)
     })();
-    if let Some(held) = opened.held {
-        held.resume()?;
+    let mut how = How::default();
+    if let Some(wrong) = let_go(opened.held, opened.since, &mut how) {
+        return Err(Error::Source(wrong));
     }
     result?;
-    eprintln!("{kept} pages of {} hold something; {}, {:.1} s in all", size / PAGE, opened.paused, opened.since.elapsed().as_secs_f64());
+    eprintln!("{kept} pages of {} hold something; {}, {:.1} s in all", size / PAGE, opened.state, opened.since.elapsed().as_secs_f64());
     Ok(true)
 }
