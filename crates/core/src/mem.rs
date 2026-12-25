@@ -75,6 +75,11 @@ impl Memory {
         self.size
     }
 
+    /// Gives the source back, without the pages kept.
+    pub fn into_source(self) -> Box<dyn PhysMem> {
+        self.source.into_inner()
+    }
+
     /// How many pages were taken from the source.
     pub fn pages_read(&self) -> u64 {
         self.pages.borrow().len() as u64

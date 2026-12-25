@@ -156,11 +156,11 @@ fn capture(machine: &str, options: &Options) -> Result<bool> {
     }
     let before = broker::layers()?.remove(&machine.id);
     let opened = read::open_machine(&machine, false)?;
-    let (held, since, state) = (opened.held, opened.since, opened.state);
+    let (held, since, state, own) = (opened.held, opened.since, opened.state, opened.own);
     // It stays held still until the point is captured, so that the manifest
     // and the point are of one moment.
     let taken = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
-    let (snapshot, mut how) = read(read::Opened { source: Box::new(opened.source), held: None, since, state }, None, None)?;
+    let (snapshot, mut how) = read(read::Opened { source: Box::new(opened.source), own, held: None, since, state }, None, None)?;
     let mut arguments = vec!["machine", "capture", &machine.id];
     if let Some(name) = &options.name {
         arguments.extend(["--name", name]);

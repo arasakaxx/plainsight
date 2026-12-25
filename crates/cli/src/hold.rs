@@ -24,6 +24,8 @@ pub struct Machine {
     pub id: String,
     pub name: String,
     pub phase: String,
+    /// `oci`, with virtax's kernel, or `efi`, with one of its own.
+    pub kind: String,
     /// How many guest services it has.
     pub services: usize,
 }
@@ -40,6 +42,7 @@ pub fn machines() -> Result<Vec<Machine>> {
             id: text(machine, "id"),
             name: text(machine, "name"),
             phase: text(machine, "phase"),
+            kind: text(machine, "kind"),
             services: machine.pointer("/inside/services").and_then(|services| services.as_array()).map_or(0, Vec::len),
         })
         .collect())

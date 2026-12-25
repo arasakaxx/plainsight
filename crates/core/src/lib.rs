@@ -3,8 +3,10 @@
 //! each walk is bounded, and says when what it read does not hold together.
 #![forbid(unsafe_code)]
 
+pub mod btf;
 pub mod error;
 pub mod family;
+pub mod kallsyms;
 pub mod kernel;
 pub mod locate;
 pub mod mem;
