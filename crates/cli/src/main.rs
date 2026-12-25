@@ -257,8 +257,13 @@ fn family(of: &str, options: &Options) -> Result<bool> {
     let mut answers = Vec::new();
     let mut elsewhere = Vec::new();
     for machine in machines {
-        let Some(layers) = recorded.get(&machine.id) else { continue };
-        if layers.under != under {
+        let Some(layers) = recorded.get(&machine.id) else {
+            if matches!(machine.phase.as_str(), "running" | "paused") {
+                eprintln!("{} is left out: the worker's record does not say what its memory lies over", machine.id);
+            }
+            continue;
+        };
+        if layers.under != under || !layers.sure {
             // From the same point, but captured, hibernated or moved since:
             // what it changed before that is not in its own layer now, so
             // what it reads of the family would not be the family's.
