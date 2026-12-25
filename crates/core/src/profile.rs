@@ -30,7 +30,7 @@ pub const TYPES: &[(&str, &[&str])] = &[
     ("upid", &["nr", "ns"]),
     ("pid_namespace", &["idr", "level", "child_reaper", "ns"]),
     ("cred", &["uid", "gid", "euid", "egid"]),
-    ("mm_struct", &["pgd", "arg_start", "arg_end", "exe_file", "mm_count", "mm_users"]),
+    ("mm_struct", &["pgd", "arg_start", "arg_end", "env_end", "exe_file", "mm_count", "mm_users"]),
     ("files_struct", &["fdt"]),
     ("fdtable", &["max_fds", "fd"]),
     ("file", &["f_inode", "f_op", "private_data", "f_path"]),

@@ -5,7 +5,8 @@
 //! physical memory. So they can be found and read without knowing where the
 //! kernel runs or what its page tables are, and while the machine runs.
 //! The forms are those that `scripts/kallsyms.c` writes: in 7.0 each
-//! symbol is an offset from its own entry, before that from a base.
+//! symbol is an offset from its own entry, before that from a base, and until
+//! 6.14 one that says apart what is each processor's own.
 
 use std::collections::BTreeMap;
 
@@ -20,6 +21,8 @@ const LINKED: u64 = 0xffff_ffff_8100_0000;
 /// Tokens for the ten digits, which lie side by side in the table of tokens.
 const DIGITS: &[u8; 20] = b"0\x001\x002\x003\x004\x005\x006\x007\x008\x009\x00";
 const DIGIT: usize = b'0' as usize;
+/// Puts what is not in the image far below all that is.
+const EACH_PROCESSOR: i64 = -(1 << 40);
 const GROUP: u64 = 1 << 20;
 /// More than any kernel has.
 const MOST_SYMBOLS: usize = 1 << 20;
@@ -123,7 +126,10 @@ fn tables(source: &mut dyn PhysMem, digits: u64) -> Result<Option<Found>> {
             // Each is from its own place, or all are from one base.
             let own: Vec<i64> = raw.iter().enumerate().map(|(n, value)| at as i64 + n as i64 * 4 + i64::from(*value as i32)).collect();
             let based: Vec<i64> = raw.iter().map(|value| i64::from(*value)).collect();
-            if own.is_sorted() { Some(own) } else { based.is_sorted().then_some(based) }
+            // Until 6.14 those of each processor's own data are numbers of
+            // their own, and all others count down from one before the base.
+            let split: Vec<i64> = raw.iter().map(|value| *value as i32).map(|value| if value < 0 { -1 - i64::from(value) } else { EACH_PROCESSOR + i64::from(value) }).collect();
+            [own, based, split].into_iter().find(|places| places.is_sorted())
         })
         .ok_or_else(|| invalid("the symbols' addresses are not in order"))?;
 

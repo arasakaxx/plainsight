@@ -14,14 +14,29 @@ pub fn plain(name: &str) -> String {
     name.chars().map(|c| if c.is_control() { '\u{fffd}' } else { c }).collect()
 }
 
-pub fn processes(all: &[Process], threads: bool) {
-    println!("{:>7} {:>7} {:>7} {:>6} S {:>4} NAME", "PID", "INSIDE", "PARENT", "UID", "THR");
+/// The command line as one line, in the kernel's own marks where it is not
+/// whole: `...` where the view or the reading stopped.
+fn command(process: &Process, whole: bool) -> String {
+    const MOST: usize = 72;
+    let command = &process.command;
+    if command.unreadable.is_some() {
+        return format!("{} (its command line is not in memory)", plain(&process.name));
+    }
+    let line = plain(&command.arguments.iter().map(|one| if one.is_empty() { "''" } else { one }).collect::<Vec<_>>().join(" ").replace(['\n', '\t'], " "));
+    if !whole && line.chars().count() > MOST {
+        return line.chars().take(MOST).collect::<String>() + "...";
+    }
+    if command.cut { line + "..." } else { line }
+}
+
+pub fn processes(all: &[Process], threads: bool, whole: bool) {
+    println!("{:>7} {:>7} {:>7} {:>6} S {:>4} {:<15} COMMAND", "PID", "INSIDE", "PARENT", "UID", "THR", "NAME");
     for process in all {
         let inside = if process.depth == 0 { "-".into() } else { process.inner_pid.to_string() };
         let name = plain(&process.name);
         let name = if process.kernel_thread { format!("[{name}]") } else { name };
         let (pid, parent, uid, state, count) = (process.pid, process.parent, process.uid, process.state.letter(), process.threads.len());
-        println!("{pid:>7} {inside:>7} {parent:>7} {uid:>6} {state} {count:>4} {name}");
+        println!("{pid:>7} {inside:>7} {parent:>7} {uid:>6} {state} {count:>4} {name:<15} {}", command(process, whole));
         for thread in process.threads.iter().filter(|thread| threads && thread.tid != process.pid) {
             let (tid, inner, state) = (thread.tid, thread.inner_tid, thread.state.letter());
             println!("{tid:>7} {inner:>7} {:>7} {:>6} {state} {:>4} {}", "", "", "", plain(&thread.name));

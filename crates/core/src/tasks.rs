@@ -28,11 +28,69 @@ pub struct Process {
     pub kernel_thread: bool,
     /// When it began, in nanoseconds since the kernel did.
     pub started: u64,
+    /// The name the kernel keeps, of 15 bytes at most.
     pub name: String,
+    /// What it was started with, or says of itself since.
+    #[serde(default)]
+    pub command: Command,
     pub threads: Vec<Thread>,
     /// Where its task_struct is.
     #[serde(skip)]
     pub task: u64,
+}
+
+/// A command line as `/proc/PID/cmdline` gives it, out of the process's own
+/// memory: the process can write there what it likes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Command {
+    pub arguments: Vec<String>,
+    /// Set when there is more than is read of any process.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+    /// Why there is none, of a process that should have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<String>,
+}
+
+/// The most bytes read of one command line.
+pub const MOST_COMMAND: usize = 4096;
+
+/// Reads a process's command line through its own page tables.
+fn command(kernel: &Kernel, task: u64) -> Result<Command> {
+    let mm = kernel.u64_at(task, "task_struct", "mm")?;
+    if mm == 0 {
+        // A thread of the kernel's, or a process that has ended.
+        return Ok(Command::default());
+    }
+    let (from, to) = (kernel.u64_at(mm, "mm_struct", "arg_start")?, kernel.u64_at(mm, "mm_struct", "arg_end")?);
+    let environment = kernel.u64_at(mm, "mm_struct", "env_end")?;
+    if to < from || environment < to {
+        return Err(Error::Invalid("its command line ends before it begins".into()));
+    }
+    let root = kernel.u64_at(mm, "mm_struct", "pgd")?.wrapping_sub(kernel.direct);
+    let read = |from: u64, most: u64| -> Result<Vec<u8>> {
+        let mut bytes = vec![0; most.min(MOST_COMMAND as u64) as usize];
+        kernel.read_through(root, from, &mut bytes)?;
+        Ok(bytes)
+    };
+    let mut bytes = read(from, to - from)?;
+    let mut cut = to - from > MOST_COMMAND as u64;
+    // A process that names itself writes over the end, and on into its
+    // environment; the kernel then takes all up to the first zero.
+    if !cut && bytes.last().is_some_and(|last| *last != 0) {
+        if !bytes.contains(&0) && bytes.len() < MOST_COMMAND {
+            bytes.extend(read(to, (environment - to).min((MOST_COMMAND - bytes.len()) as u64))?);
+        }
+        match bytes.iter().position(|byte| *byte == 0) {
+            Some(end) => bytes.truncate(end),
+            None => cut = bytes.len() >= MOST_COMMAND,
+        }
+    }
+    if bytes.last() == Some(&0) {
+        bytes.pop();
+    }
+    let arguments = if to == from { Vec::new() } else { bytes.split(|byte| *byte == 0).map(|one| String::from_utf8_lossy(one).into_owned()).collect() };
+    Ok(Command { arguments, cut, unreadable: None })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,6 +239,13 @@ fn process(kernel: &Kernel, task: u64, doubts: &mut Vec<String>) -> Result<Proce
         kernel_thread: kernel.u32_at(task, "task_struct", "flags")? & KERNEL_THREAD != 0,
         started: kernel.u64_at(task, "task_struct", "start_boottime")?,
         name: leader.name,
+        command: match command(kernel, task) {
+            Ok(command) => command,
+            Err(error @ (Error::Budget { .. } | Error::Source(_) | Error::Profile(_))) => return Err(error),
+            // Not a doubt: a page of a process's own can be out on a swap
+            // device, or not be there yet.
+            Err(error) => Command { unreadable: Some(error.to_string()), ..Command::default() },
+        },
         threads,
         task,
     })
@@ -251,7 +316,8 @@ mod tests {
             "symbols": {"init_task": "0xffff888000002000"},
             "types": {
               "task_struct": {"size": 1024, "fields": {"__state": 0, "exit_state": 4, "flags": 8, "pid": 12, "tgid": 16, "tasks": 24, "start_boottime": 0,
-                "real_parent": 40, "thread_pid": 48, "real_cred": 56, "signal": 64, "thread_node": 72, "comm": 88}},
+                "real_parent": 40, "thread_pid": 48, "real_cred": 56, "signal": 64, "thread_node": 72, "comm": 88, "mm": 104}},
+              "mm_struct": {"size": 40, "fields": {"pgd": 0, "arg_start": 8, "arg_end": 16, "env_end": 24}},
               "signal_struct": {"size": 16, "fields": {"thread_head": 0}},
               "cred": {"size": 8, "fields": {"uid": 0}},
               "pid": {"size": 64, "fields": {"level": 0, "numbers": 8}},
@@ -327,6 +393,37 @@ mod tests {
 
     /// Held still between the two writes of a removal, or the four of an
     /// addition, the list is broken one way only.
+    fn with_command(from: u64, to: u64, environment: u64, text: &[u8]) -> Command {
+        let mut bytes = machine(3);
+        let at = TASK + EACH;
+        // The process's tables are the machine's own: its low half too.
+        put(&mut bytes, at + 104, DIRECT + 0x8000);
+        for (n, value) in [DIRECT, from, to, environment].into_iter().enumerate() {
+            put(&mut bytes, 0x8000 + n as u64 * 8, value);
+        }
+        bytes[0x9ff0..0x9ff0 + text.len()].copy_from_slice(text);
+        walk(bytes).unwrap().processes[0].command.clone()
+    }
+
+    #[test]
+    fn a_command_line_is_what_proc_says() {
+        // Across two pages.
+        let at = DIRECT + 0x9ff0;
+        let said = with_command(at, at + 22, at + 40, b"sleep\0--very long\0\xff10\0ENV=1\0");
+        assert_eq!(said.arguments, ["sleep", "--very long", "\u{fffd}10"], "{said:?}");
+        assert!(!said.cut && said.unreadable.is_none());
+        // One that wrote a title over it, on into the environment.
+        let said = with_command(at, at + 8, at + 40, b"nginx: master process\0left");
+        assert_eq!(said.arguments, ["nginx: master process"]);
+        // One of more than is read, one that is not there, one with none.
+        let said = with_command(DIRECT + 0xa000, DIRECT + 0xb001, DIRECT + 0xb001, b"");
+        assert!(said.cut);
+        let said = with_command(0x7fff_0000_0000, 0x7fff_0000_0010, 0x7fff_0000_0010, b"");
+        assert!(said.unreadable.is_some() && said.arguments.is_empty());
+        assert_eq!(with_command(at, at, at, b""), Command::default());
+        assert!(with_command(at, at - 1, at, b"").unreadable.is_some());
+    }
+
     #[test]
     fn a_list_broken_in_the_middle_is_said_and_walked_from_both_ends() {
         let mut bytes = machine(6);

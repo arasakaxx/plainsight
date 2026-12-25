@@ -15,8 +15,10 @@ each listening TCP and bound UDP socket: address, port, peer, network
 namespace, user and the processes that have it open; and of each module:
 name, size, users and whether it is live.
 """
+import base64
 import ipaddress
 import json
+import re
 import sys
 
 whole = "--whole" in sys.argv
@@ -26,6 +28,14 @@ asker = int(lines[0].split()[1])
 mine = int(lines[0].split("[")[1].rstrip("]"))
 said = {}
 tables, owners, namespace, modules = [], {}, None, set()
+commands = {}
+if "commands" in lines:
+    cut = lines.index("commands")
+    raw = base64.b64decode("".join(lines[cut + 1:]))
+    lines = lines[:cut]
+    heads = list(re.finditer(rb"(?:^|\n)==> /proc/(\d+)/cmdline <==\n", raw))
+    for head, after in zip(heads, heads[1:] + [None]):
+        commands[int(head[1])] = raw[head.end():after.start() if after else len(raw)]
 for line in filter(None, lines[1:]):
     word = line.split()
     if word[0] == "netns":
@@ -104,6 +114,25 @@ for one in sorted(there ^ here, key=str):
     failed = True
     print("SOCKET DIFFERS", one, "only the machine says" if one in there else "only plainsight says")
 print(f"{len(there)} sockets in the machine, {len(here)} from its memory" + (f", and {len(unseen)} it cannot see" if unseen else ""))
+if commands:
+    checked = unread = 0
+    for p in answer["processes"]:
+        if not whole and p["namespace"] != mine:
+            continue
+        pid = p["pid"] if whole else p["inner_pid"]
+        if pid not in commands or pid in asking or p["kernel_thread"]:
+            continue
+        line, real = p["command"], commands[pid]
+        if line.get("unreadable"):
+            unread += 1
+            print("COMMAND UNREADABLE", pid, p["name"], line["unreadable"])
+            continue
+        checked += 1
+        real = real[:-1] if real.endswith(b"\0") else real
+        if "\0".join(line["arguments"]) != real.decode(errors="replace"):
+            failed = True
+            print("COMMAND DIFFERS", pid, "the machine says", real[:120], "- plainsight says", line)
+    print(f"{checked} command lines compared, {unread} unreadable from memory")
 if modules:
     for one in sorted(modules ^ {(m["name"], m["size"], m["used"], m["live"]) for m in answer["modules"]}):
         failed = True

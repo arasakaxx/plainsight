@@ -54,11 +54,16 @@ impl<'a> Kernel<'a> {
     }
 
     pub fn read(&self, va: u64, into: &mut [u8]) -> Result<()> {
+        self.read_through(self.root, va, into)
+    }
+
+    /// Reads by other page tables, such as a process's.
+    pub fn read_through(&self, root: u64, va: u64, into: &mut [u8]) -> Result<()> {
         let mut done = 0;
         while done < into.len() {
             let at = va.checked_add(done as u64).ok_or(Error::NotMapped { va })?;
             let count = (into.len() - done).min(4096 - (at % 4096) as usize);
-            let gpa = translate(self.memory, self.root, self.levels, at)?;
+            let gpa = translate(self.memory, root, self.levels, at)?;
             self.memory.read(gpa, &mut into[done..done + count])?;
             done += count;
         }

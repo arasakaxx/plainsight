@@ -19,3 +19,6 @@ done
 ls -l /proc/[0-9]*/fd 2>/dev/null | awk '/^\/proc\// { split($1, a, "/"); p = a[3] } / socket:/ { print "open", p, $NF }'
 # Its modules.
 while read -r name size used _ state _; do echo "module $name $size $used $state"; done </proc/modules
+# Its command lines, all in one piece: they may hold any byte.
+echo commands
+head -c 4096 /proc/[0-9]*/cmdline 2>/dev/null | base64

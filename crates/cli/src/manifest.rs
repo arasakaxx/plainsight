@@ -1,5 +1,7 @@
 //! What was inside a machine at the moment a point of it was captured.
 
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 use plainsight_core::snapshot::Snapshot;
@@ -56,7 +58,8 @@ impl Manifest {
         let path = folder.join(format!("{hash}.json"));
         let part = folder.join(format!("{hash}.part"));
         std::fs::create_dir_all(&folder)
-            .and_then(|()| std::fs::write(&part, &bytes))
+            // Command lines can hold secrets: only the user may read it.
+            .and_then(|()| std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&part)?.write_all(&bytes))
             .and_then(|()| std::fs::rename(&part, &path))
             .map_err(|error| Error::Source(format!("{}: {error}", path.display())))?;
         if label {

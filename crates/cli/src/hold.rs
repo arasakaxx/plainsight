@@ -42,7 +42,7 @@ pub fn machines() -> Result<Vec<Machine>> {
             id: text(machine, "id"),
             name: text(machine, "name"),
             phase: text(machine, "phase"),
-            kind: text(machine, "kind"),
+            kind: text(&machine["shape"], "kind"),
             services: machine.pointer("/inside/services").and_then(|services| services.as_array()).map_or(0, Vec::len),
         })
         .collect())

@@ -34,6 +34,7 @@ What a virtax machine runs, read out of its memory from outside it.
 MACHINE is an id or a name, or file:PATH for a dump.
 
   --json           print the answer as JSON
+  --wide           whole command lines (ps, show); the first 4096 bytes are read of each
   --live           read the machine while it runs, without pausing it
   --keep FILE      keep the pages that were read (ps, ss, lsmod)
   --name NAME      what to call the point (capture)
@@ -49,6 +50,7 @@ struct Options {
     live: bool,
     json: bool,
     threads: bool,
+    wide: bool,
     no_label: bool,
     without_hooks: bool,
     keep: Option<String>,
@@ -75,6 +77,7 @@ fn run() -> Result<bool> {
         match argument.as_str() {
             "--live" => options.live = true,
             "--json" => options.json = true,
+            "--wide" => options.wide = true,
             "--threads" => options.threads = true,
             "--no-label" => options.no_label = true,
             "--without-hooks" => options.without_hooks = true,
@@ -135,7 +138,7 @@ fn list(what: &str, machine: &str, options: &Options) -> Result<bool> {
         json(&Answer { how: &how, snapshot: &snapshot })?;
     } else {
         match what {
-            "ps" => view::processes(&snapshot.processes, options.threads),
+            "ps" => view::processes(&snapshot.processes, options.threads, options.wide),
             "ss" => view::sockets(&snapshot),
             _ => view::modules(&snapshot.modules),
         }
@@ -215,7 +218,7 @@ fn show(point: &str, options: &Options) -> Result<bool> {
         json(&manifest)?;
     } else {
         println!("{point}, captured of {} ({}) on {}\n", view::plain(&manifest.machine_name), manifest.machine, view::moment(manifest.taken));
-        view::processes(&manifest.snapshot.processes, options.threads);
+        view::processes(&manifest.snapshot.processes, options.threads, options.wide);
         println!();
         view::sockets(&manifest.snapshot);
         println!();

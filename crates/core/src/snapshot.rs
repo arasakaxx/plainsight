@@ -97,7 +97,7 @@ mod tests {
     use super::*;
 
     fn process(pid: u32, started: u64, name: &str) -> Process {
-        Process { pid, inner_pid: pid, depth: 0, namespace: 0, parent: 1, uid: 0, state: State::Sleeping, kernel_thread: name.starts_with('k'), started, name: name.into(), threads: Vec::new(), task: 0 }
+        Process { pid, inner_pid: pid, depth: 0, namespace: 0, parent: 1, uid: 0, state: State::Sleeping, kernel_thread: name.starts_with('k'), started, name: name.into(), command: Default::default(), threads: Vec::new(), task: 0 }
     }
 
     #[test]
