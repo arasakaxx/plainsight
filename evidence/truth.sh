@@ -23,3 +23,5 @@ for f in /proc/[0-9]*/fd/*; do
     l=$(readlink "$f" 2>/dev/null) || continue
     case "$l" in socket:*) p=${f#/proc/}; echo "open ${p%%/*} $l" ;; esac
 done
+# Its modules.
+while read -r name size used _ state _; do echo "module $name $size $used $state"; done 2>/dev/null </proc/modules

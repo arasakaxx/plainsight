@@ -30,7 +30,7 @@ for n, fork in enumerate(forks):
     d = member["difference"]
     said = tuple(sorted(p["name"] for p in d[k]) for k in ("started", "ended")) + tuple(sorted((s["protocol"], s["port"]) for s in d[k]) for k in ("opened", "closed"))
     good = said == expected[n] and not d["renamed"] and not d["loaded"] and not d["unloaded"]
-    json.dump({"processes": member["snapshot"]["processes"], "sockets": member["snapshot"]["sockets"], "doubts": member["snapshot"]["doubts"]}, open(f"{out}/{n + 1}.json", "w"))
+    json.dump({"processes": member["snapshot"]["processes"], "sockets": member["snapshot"]["sockets"], "modules": member["snapshot"]["modules"], "doubts": member["snapshot"]["doubts"]}, open(f"{out}/{n + 1}.json", "w"))
     here = __file__.rsplit("/", 1)[0]
     whole = subprocess.run([sys.executable, f"{here}/compare.py", f"{out}/{n + 1}.json", f"{out}/{n + 1}.truth", "--any-sentinels"], capture_output=True, text=True)
     failed += not good or whole.returncode != 0

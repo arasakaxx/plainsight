@@ -3,9 +3,10 @@
 ways of reading the same pages: the host module's `read`, as plainsight does,
 and /proc/PID/mem of the machine's VMM, which is what one would use without it.
 
-usage (root): state.py MACHINE-ID PAGES-FILE module|proc
+usage (root): state.py MACHINE-ID PAGES-FILE module|proc [SECONDS]
 PAGES-FILE is what `plainsight ps MACHINE --keep` wrote: which pages to read.
-Prints one line of JSON.
+With SECONDS it reads them again and again for that long. Prints one line of
+JSON.
 """
 import glob
 import json
@@ -17,18 +18,22 @@ import time
 
 machine, pages_file, way = sys.argv[1:4]
 broker = os.environ.get("BROKER", "/usr/local/bin/plainsight-broker")
-name = f"virtax-{machine}"
 
 
 def vmm():
-    for maps in glob.glob("/proc/[0-9]*/maps"):
+    """The VMM of the machine: the one that has the machine's tap open."""
+    tap = json.load(open("/var/lib/virtax/worker/held.json"))[machine]["taps"][0]
+    for info in glob.glob("/proc/[0-9]*/fdinfo/*"):
         try:
-            found = [line.split() for line in open(maps) if name in line]
+            if not any(line.split() == ["iff:", tap] for line in open(info)):
+                continue
+            pid = int(info.split("/")[2])
+            found = [line.split() for line in open(f"/proc/{pid}/maps") if "/dev/virtax-memory" in line]
         except OSError:
             continue
-        if found and "vmm" in open(maps.replace("maps", "comm")).read():
-            return int(maps.split("/")[2]), found
-    raise SystemExit(f"no VMM maps {name}")
+        if found:
+            return pid, found
+    raise SystemExit(f"no VMM has {tap} and the memory of {machine}")
 
 
 pid, maps = vmm()
@@ -71,17 +76,19 @@ def rollup():
 
 asked = Broker()
 before = rollup() | {"own_layer": asked.own()}
-began = time.monotonic()
-if way == "module":
+seconds = float(sys.argv[4]) if len(sys.argv) > 4 else 0
+spans = [(int(m[0].split("-")[0], 16), int(m[0].split("-")[1], 16), int(m[2], 16)) for m in maps]
+memory = open(f"/proc/{pid}/mem", "rb", buffering=0) if way == "proc" else None
+began, reads = time.monotonic(), 0
+while reads == 0 or time.monotonic() - began < seconds:
     for offset in offsets:
-        asked.page(offset)
-else:
-    spans = [(int(m[0].split("-")[0], 16), int(m[0].split("-")[1], 16), int(m[2], 16)) for m in maps]
-    memory = open(f"/proc/{pid}/mem", "rb", buffering=0)
-    for offset in offsets:
-        start, _, at = next(s for s in spans if s[2] <= offset < s[2] + s[1] - s[0])
-        memory.seek(start + offset - at)
-        assert len(memory.read(4096)) == 4096
+        if way == "module":
+            asked.page(offset)
+        else:
+            start, _, at = next(s for s in spans if s[2] <= offset < s[2] + s[1] - s[0])
+            memory.seek(start + offset - at)
+            assert len(memory.read(4096)) == 4096
+    reads += 1
 took = time.monotonic() - began
 after = rollup() | {"own_layer": asked.own()}
-print(json.dumps({"way": way, "pages": count, "ms": round(took * 1e3, 1)} | {k: [before[k], after[k]] for k in before}))
+print(json.dumps({"way": way, "pages": count, "reads": reads, "ms": round(took * 1e3, 1)} | {k: [before[k], after[k]] for k in before}))

@@ -12,7 +12,8 @@ The asking shell and what it started are left out of TRUTH; a process it left
 behind in neither list is not looked for. Everything else must be the same on
 both sides: id, parent, user, state, threads and name; and of
 each listening TCP and bound UDP socket: address, port, peer, network
-namespace, user and the processes that have it open.
+namespace, user and the processes that have it open; and of each module:
+name, size, users and whether it is live.
 """
 import ipaddress
 import json
@@ -24,11 +25,14 @@ lines = open(truth, errors="replace").read().split("\n")
 asker = int(lines[0].split()[1])
 mine = int(lines[0].split("[")[1].rstrip("]"))
 said = {}
-tables, owners, namespace = [], {}, None
+tables, owners, namespace, modules = [], {}, None, set()
 for line in filter(None, lines[1:]):
     word = line.split()
     if word[0] == "netns":
         namespace = int(word[1].split("[")[1].rstrip("]"))
+        continue
+    if word[0] == "module":
+        modules.add((word[1], int(word[2]), int(word[3]), word[4] == "Live"))
         continue
     if word[0] == "sock":
         tables.append((namespace, *word[1:]))
@@ -100,6 +104,11 @@ for one in sorted(there ^ here, key=str):
     failed = True
     print("SOCKET DIFFERS", one, "only the machine says" if one in there else "only plainsight says")
 print(f"{len(there)} sockets in the machine, {len(here)} from its memory" + (f", and {len(unseen)} it cannot see" if unseen else ""))
+if modules:
+    for one in sorted(modules ^ {(m["name"], m["size"], m["used"], m["live"]) for m in answer["modules"]}):
+        failed = True
+        print("MODULE DIFFERS", one)
+    print(f"{len(modules)} modules in the machine, {len(answer['modules'])} from its memory")
 sentinels = [pid for pid, p in said.items() if p[4].startswith("sent-") and seen.get(pid) == p]
 print(f"{len(said)} processes in the machine, {len(seen)} from its memory and {others} it cannot see, {len(sentinels)} sentinels the same: {'DIFFERENT' if failed else 'THE SAME'}")
 sys.exit(failed or (len(sentinels) != 3 and "--any-sentinels" not in sys.argv))
