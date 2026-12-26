@@ -79,18 +79,22 @@ What is specific to virtax:
 
 `evidence/known-answer.sh`: 5 images, 10 rounds each. In each round the test starts a process with a new name and a random port, ends the last round's, and asks the machine for its own `/proc` before and after the reading.
 
-| Image | Rounds | Strict: same as both before and after | Between: same as one of them |
-|---|---|---|---|
-| busybox 1.37 | 10 | 10 | 10 |
-| alpine 3.22 | 10 | 10 | 10 |
-| nginx 1.29-alpine | 10 | 10 | 10 |
-| python 3.13-alpine | 10 | 10 | 10 |
-| redis 8-alpine | 10 | **3** | 10 |
-| All | 50 | **43** | **50** |
+Strict: the same as both the answer before and the one after. Between: everything is the same as at least one of them. The first run was before command lines were read, the second is of the code as it is now and compares them too.
 
-The "between" score was added after the redis result was seen, and computed from the same saved answers. In all 7 rounds that differ, the difference is in `redis-server` alone, which went between running and sleeping, or started threads, between the two questions. Five answers were made wrong on purpose, and the scorer caught all five.
+| Image | Rounds in each run | Strict, run 1 | Between, run 1 | Strict, run 2 | Between, run 2 |
+|---|---|---|---|---|---|
+| busybox 1.37 | 10 | 10 | 10 | 9 | 9 |
+| alpine 3.22 | 10 | 10 | 10 | 10 | 10 |
+| nginx 1.29-alpine | 10 | 10 | 10 | 10 | 10 |
+| python 3.13-alpine | 10 | 10 | 10 | 10 | 10 |
+| redis 8-alpine | 10 | **3** | 10 | **5** | **8** |
+| All | 50 | **43** | **50** | **44** | **47** |
 
-This table is from before command lines were read. They are compared in the `efi` test below.
+The "between" score was added after the redis result of run 1 was seen, and computed from the same saved answers.
+
+- redis: every difference is in `redis-server` alone. It went between running and sleeping, or in the first round of each run was still starting threads. In two rounds of run 2 it was in the other state both before and after.
+- busybox, run 2: the test's own `nc` had not opened its port in that round. Neither the machine nor Plainsight had it, and the two agreed. It counts as a miss, as the round did not have what it was meant to have.
+- Five answers were made wrong on purpose, and the scorer caught all five.
 
 ### `efi` machines
 
@@ -142,7 +146,7 @@ The two days do not agree, and why the capture alone took so much longer on the 
 | a process started and ended, then half a second of sleep | 30, 30 | 0, 0 |
 | a shell starting processes as fast as it can | **6, 2** | **24, 28** |
 
-In the last row a reading took about 600 ms, against 15 ms when paused. That is this test host: whenever a guest is busy, a byte sent through a pipe and back on the worker takes 170–1,950 µs instead of 20, with no Plainsight involved. How `--live` does on a real worker has not been measured.
+In the last row a reading took about 500–600 ms, against 15 ms when paused. That is this test host: whenever a guest is busy, a byte sent through a pipe and back on the worker takes 170–1,950 µs instead of 20, with no Plainsight involved. How `--live` does on a real worker has not been measured.
 
 In none of the 180 answers was a process missing that had been there all along. When the guest starts processes all the time, use the default, which pauses it.
 
