@@ -13,7 +13,7 @@ $ plainsight ps deb-14
 81 processes; paused for this, held still for 126 ms; 389 pages in 14.1 ms; Linux version 7.3.9+deb14-cloud-amd64, ...
 ```
 
-That is a real case from testing (kernel threads and some lines left out). virtax said the machine was `running` and SSH refused. It is an `efi` machine, so `vx machine exec` does not work in it. Its memory shows why nobody could get in: Debian had dropped to an emergency shell, because `/boot/efi` had not appeared in time on a slow host. The machine's serial console said the same.
+That is a real case from testing (kernel threads and some lines left out). virtax said the machine was `running` and SSH refused. It is an `efi` machine, so `vx machine exec` answers `nothing of virtax runs inside an efi machine`. Its memory shows why nobody could get in: Debian had dropped to an emergency shell, because `/boot/efi` had not appeared in time on a slow host. The machine's serial console said the same.
 
 ## Who this is for, and what it is not
 
@@ -66,7 +66,7 @@ Finding a Linux kernel's symbols and types in a memory image, without debug symb
 
 What is specific to virtax:
 
-- **Families of forks.** The host module's `holds` says which pages are a fork's own. `family` reads eight forks and says how each differs from their point, reading 96–130 pages of each fork's own layer where a whole reading takes about 400.
+- **Families of forks.** The host module's `holds` says which pages are a fork's own. `family` reads eight forks and says how each differs from their point, reading about 100–140 pages of each fork's own layer where a whole reading takes 400–470.
 - **Points.** `capture` keeps a manifest with a point, so `show` can say what is inside without starting it.
 - **`efi` machines on a live worker.** There is no agent in them and `vx machine exec` is refused. Plainsight reads them while they run.
 - **virtax's own guest kernel**, which has no BTF, so a tool that depends on BTF cannot describe it.
