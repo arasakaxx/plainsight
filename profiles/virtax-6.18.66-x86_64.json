@@ -144,6 +144,7 @@
       "fields": {
         "arg_end": 496,
         "arg_start": 488,
+        "env_end": 512,
         "exe_file": 1320,
         "mm_count": 0,
         "mm_users": 132,
@@ -208,7 +209,8 @@
       "size": 144,
       "fields": {
         "level": 4,
-        "numbers": 144
+        "numbers": 144,
+        "tasks": 64
       }
     },
     "pid_namespace": {
