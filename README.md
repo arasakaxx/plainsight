@@ -66,7 +66,7 @@ Finding a Linux kernel's symbols and types in a memory image, without debug symb
 
 What is specific to virtax:
 
-- **Families of forks.** The host module's `holds` says which pages are a fork's own. `family` reads eight forks and says how each differs from their point, reading 74–110 pages of each fork's own layer where a whole reading takes about 350.
+- **Families of forks.** The host module's `holds` says which pages are a fork's own. `family` reads eight forks and says how each differs from their point, reading 96–130 pages of each fork's own layer where a whole reading takes about 400.
 - **Points.** `capture` keeps a manifest with a point, so `show` can say what is inside without starting it.
 - **`efi` machines on a live worker.** There is no agent in them and `vx machine exec` is refused. Plainsight reads them while they run.
 - **virtax's own guest kernel**, which has no BTF, so a tool that depends on BTF cannot describe it.
@@ -134,17 +134,17 @@ The two days do not agree, and why the capture alone took so much longer on the 
 
 ### Reading without a pause
 
-`evidence/live-churn.sh`: `--live` reads until two readings in a row hold together and say the same, for at most 2 s. 30 answers at each rate:
+`evidence/live-churn.sh`: `--live` reads until two readings in a row hold together and say the same, for at most 2 s. 30 answers at each rate, in each of two runs:
 
 | In the guest | Vouched for | `DOUBT` |
 |---|---|---|
-| nothing changes | 30 | 0 |
-| a process started and ended, then half a second of sleep (5 times in the 2.2 s of the test) | 30 | 0 |
-| a shell starting processes as fast as it can | **6** | **24** |
+| nothing changes | 30, 30 | 0, 0 |
+| a process started and ended, then half a second of sleep | 30, 30 | 0, 0 |
+| a shell starting processes as fast as it can | **6, 2** | **24, 28** |
 
 In the last row a reading took about 600 ms, against 15 ms when paused. That is this test host: whenever a guest is busy, a byte sent through a pipe and back on the worker takes 170–1,950 µs instead of 20, with no Plainsight involved. How `--live` does on a real worker has not been measured.
 
-In none of the 90 answers was a process missing that had been there all along. When the guest starts processes all the time, use the default, which pauses it.
+In none of the 180 answers was a process missing that had been there all along. When the guest starts processes all the time, use the default, which pauses it.
 
 ## Limits
 
