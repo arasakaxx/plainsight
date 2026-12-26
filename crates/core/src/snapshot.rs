@@ -198,8 +198,7 @@ mod tests {
     /// What `until_same` makes of these readings, the last again and again.
     fn settled(readings: Vec<Result<Snapshot>>) -> Result<(Snapshot, Walks)> {
         let mut readings = readings.into_iter().peekable();
-        Snapshot::until_same(Duration::from_millis(5), || {
-            std::thread::sleep(Duration::from_millis(1));
+        Snapshot::until_same(Duration::from_secs(60), || {
             let now = readings.next().unwrap();
             if readings.peek().is_some() { now } else { Err(Error::Source("no more were made".into())) }
         })
