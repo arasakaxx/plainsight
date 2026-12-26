@@ -113,20 +113,29 @@ Ubuntu 26.04 was **not** booted. Only its kernel image was laid out as memory an
 
 ### What reading does to the machine
 
-`evidence/state.sh`, 3 times each. `/proc/PID/mem` is there for comparison; Plainsight does not use it.
+`evidence/state.sh`, 3 times each, run on 26 December with the code as it is now (`f37705d`). `/proc/PID/mem` is there for comparison; Plainsight does not use it.
 
 | State | Read through | VMM's Rss grew by | Machine's own layer grew by |
 |---|---|---|---|
 | Just booted | host module | 0, 0, 0 kB | 0 pages |
-| Just booted | `/proc/PID/mem` | 132, 604, 172 kB | 0 pages |
+| Just booted | `/proc/PID/mem` | 628, 412, 660 kB | 0 pages |
 | Forked 2 s ago | host module | 0, 0, 0 kB | 0 pages |
-| Forked 2 s ago | `/proc/PID/mem` | 1,060, 1,060, 1,048 kB | 0 pages |
+| Forked 2 s ago | `/proc/PID/mem` | 904, 888, 900 kB | 0 pages |
 | Paused | host module | 0, 0, 0 kB | 0 pages |
-| Paused | `/proc/PID/mem` | 1,136, 1,132, 1,112 kB | 0 pages |
+| Paused | `/proc/PID/mem` | 1,012, 1,028, 972 kB | 0 pages |
 
-`/proc/PID/mem` is faster: mostly 1–2 ms against 7–14 ms, as the script asks the broker for one page at a time.
+`/proc/PID/mem` is faster: mostly 1–2 ms against 7–12 ms, as the script asks the broker for one page at a time.
 
-Longest stall seen by a busy program in the guest, median of 4 runs, in steps of 10 ms: nothing reading 120 ms, host module 90 ms, `/proc/PID/mem` 95 ms, `plainsight ps` with its pause 145 ms. The first three cannot be told apart.
+`evidence/gap.sh`: the longest stall that a busy program in the guest sees in 8 s, while the machine is read over and over. Median (range) of 4 runs, in steps of 10 ms:
+
+| While | 25 December | 26 December, `f37705d` |
+|---|---|---|
+| nothing reads | 120 ms (30–170) | 75 ms (70–480) |
+| the host module is read | 90 ms (70–180) | 205 ms (60–560) |
+| `/proc/PID/mem` is read | 95 ms (60–290) | 115 ms (100–130) |
+| `plainsight ps` reads, with its pause | 145 ms (60–230) | 190 ms (100–210) |
+
+The ranges overlap, and the host alone stalls the guest by up to 480 ms. So this does not show what reading costs a running guest, nor that it costs nothing.
 
 ### What a capture with a manifest costs
 
