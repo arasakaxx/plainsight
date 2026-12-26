@@ -35,6 +35,7 @@ MACHINE is an id or a name, or file:PATH for a dump.
 
   --json           print the answer as JSON
   --wide           whole command lines (ps, show); the first 4096 bytes are read of each
+  --no-kernel      leave out the kernel's own threads, and say how many (ps, show)
   --live           read the machine while it runs, without pausing it
   --keep FILE      keep the pages that were read (ps, ss, lsmod)
   --name NAME      what to call the point (capture)
@@ -51,6 +52,7 @@ struct Options {
     json: bool,
     threads: bool,
     wide: bool,
+    no_kernel: bool,
     no_label: bool,
     without_hooks: bool,
     keep: Option<String>,
@@ -79,6 +81,7 @@ fn run() -> Result<bool> {
             "--json" => options.json = true,
             "--wide" => options.wide = true,
             "--threads" => options.threads = true,
+            "--no-kernel" => options.no_kernel = true,
             "--no-label" => options.no_label = true,
             "--without-hooks" => options.without_hooks = true,
             "--keep" => options.keep = value()?,
@@ -94,6 +97,9 @@ fn run() -> Result<bool> {
             other if other.starts_with("--") => return Err(Error::Source(format!("no such option: {other}\n\n{USAGE}"))),
             _ => options.rest.push(argument),
         }
+    }
+    if options.no_kernel && options.json {
+        return Err(Error::Source("--no-kernel is for the lists that are printed; in JSON each process says whether it is a kernel_thread".into()));
     }
     let words: Vec<&str> = options.rest.iter().map(String::as_str).collect();
     match words.as_slice() {
@@ -133,18 +139,19 @@ fn list(what: &str, machine: &str, options: &Options) -> Result<bool> {
         snapshot: &'a Snapshot,
     }
     let (snapshot, how) = read(open(machine, options.live)?, None, options.keep.as_deref())?;
+    let (shown, left_out) = view::shown(&snapshot.processes, options.no_kernel && what == "ps");
     printing();
     if options.json {
         json(&Answer { how: &how, snapshot: &snapshot })?;
     } else {
         match what {
-            "ps" => view::processes(&snapshot.processes, options.threads, options.wide),
+            "ps" => view::processes(&shown, options.threads, options.wide),
             "ss" => view::sockets(&snapshot),
             _ => view::modules(&snapshot.modules),
         }
         view::doubts(&snapshot.doubts);
     }
-    eprintln!("{} processes; {}", snapshot.processes.len(), view::how(&how));
+    eprintln!("{}; {}", view::count(shown.len(), left_out), view::how(&how));
     Ok(snapshot.doubts.is_empty())
 }
 
@@ -218,7 +225,9 @@ fn show(point: &str, options: &Options) -> Result<bool> {
         json(&manifest)?;
     } else {
         println!("{point}, captured of {} ({}) on {}\n", view::plain(&manifest.machine_name), manifest.machine, view::moment(manifest.taken));
-        view::processes(&manifest.snapshot.processes, options.threads, options.wide);
+        let (shown, left_out) = view::shown(&manifest.snapshot.processes, options.no_kernel);
+        view::processes(&shown, options.threads, options.wide);
+        println!("{}", view::count(shown.len(), left_out));
         println!();
         view::sockets(&manifest.snapshot);
         println!();

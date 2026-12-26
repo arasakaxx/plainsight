@@ -29,7 +29,23 @@ fn command(process: &Process, whole: bool) -> String {
     if command.cut { line + "..." } else { line }
 }
 
-pub fn processes(all: &[Process], threads: bool, whole: bool) {
+/// The processes to list and how many are left out: with `no_kernel`, those
+/// the kernel marks as its own threads (PF_KTHREAD). Their names do not
+/// count, as any process can call itself `[kworker/0:0]`.
+pub fn shown(all: &[Process], no_kernel: bool) -> (Vec<&Process>, usize) {
+    let shown: Vec<&Process> = all.iter().filter(|process| !(no_kernel && process.kernel_thread)).collect();
+    let left_out = all.len() - shown.len();
+    (shown, left_out)
+}
+
+pub fn count(shown: usize, left_out: usize) -> String {
+    match left_out {
+        0 => format!("{shown} processes"),
+        _ => format!("{shown} processes, and {left_out} kernel threads left out"),
+    }
+}
+
+pub fn processes(all: &[&Process], threads: bool, whole: bool) {
     println!("{:>7} {:>7} {:>7} {:>6} S {:>4} {:<15} COMMAND", "PID", "INSIDE", "PARENT", "UID", "THR", "NAME");
     for process in all {
         let inside = if process.depth == 0 { "-".into() } else { process.inner_pid.to_string() };
@@ -130,6 +146,23 @@ pub fn moment(seconds: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use plainsight_core::tasks::{Process, State};
+
+    fn process(pid: u32, name: &str, kernel_thread: bool) -> Process {
+        Process { pid, inner_pid: pid, depth: 0, namespace: 0, parent: 0, uid: 0, state: State::Sleeping, kernel_thread, started: 0, name: name.into(), command: Default::default(), threads: Vec::new(), task: 0 }
+    }
+
+    #[test]
+    fn only_what_the_kernel_marks_as_its_own_is_left_out() {
+        let all = [process(1, "init", false), process(2, "kthreadd", true), process(3, "[kworker/0:0]", false), process(4, "nc", true)];
+        let (shown, left_out) = super::shown(&all, true);
+        assert_eq!((shown.iter().map(|one| one.pid).collect::<Vec<_>>(), left_out), (vec![1, 3], 2));
+        assert_eq!(super::count(shown.len(), left_out), "2 processes, and 2 kernel threads left out");
+        let (shown, left_out) = super::shown(&all, false);
+        assert_eq!((shown.len(), left_out), (4, 0));
+        assert_eq!(super::count(shown.len(), left_out), "4 processes");
+    }
+
     #[test]
     fn moments_are_as_date_says_them() {
         for (seconds, text) in [(0, "1970-01-01 00:00:00Z"), (951_782_400, "2000-02-29 00:00:00Z"), (1_798_205_428, "2026-12-25 13:30:28Z"), (1_798_761_600, "2027-01-01 00:00:00Z")] {

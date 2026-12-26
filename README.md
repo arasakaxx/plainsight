@@ -3,17 +3,17 @@
 Plainsight reads what is inside a virtax machine, a point or a whole family of forks — processes, listening ports, modules — from the worker's side of the memory, asking nothing of the guest.
 
 ```
-$ plainsight ps deb-14
+$ plainsight ps web-7 --no-kernel
     PID  INSIDE  PARENT    UID S  THR NAME            COMMAND
       1       -       0      0 S    1 systemd         /usr/lib/systemd/systemd --switched-root --system --deserialize=59
     337       -       1      0 S    1 cloud-init      /usr/bin/python3 /usr/bin/cloud-init --all-stages
     395       -       1      0 S    1 systemd-sulogin /usr/lib/systemd/systemd-sulogin-shell emergency
     402       -     395      0 S    1 sulogin         /usr/sbin/sulogin
     ...
-81 processes; paused for this, held still for 126 ms; 389 pages in 14.1 ms; Linux version 7.3.9+deb14-cloud-amd64, ...
+11 processes, and 72 kernel threads left out; paused for this, held still for 65 ms; 391 pages in 12.4 ms; Linux version 7.3.9+deb14-cloud-amd64, ...
 ```
 
-That is a real case from testing (kernel threads and some lines left out). virtax said the machine was `running` and SSH refused. It is an `efi` machine, so `vx machine exec` answers `nothing of virtax runs inside an efi machine`. Its memory shows why nobody could get in: Debian had dropped to an emergency shell, because `/boot/efi` had not appeared in time on a slow host. The machine's serial console said the same.
+That is a real case from testing, here in a machine started from the point that was captured when it happened (`...` stands for seven more lines). virtax said the machine was `running` and SSH refused. It is an `efi` machine, so `vx machine exec` answers `nothing of virtax runs inside an efi machine`. Its memory shows why nobody could get in: Debian had dropped to an emergency shell, because `/boot/efi` had not appeared in time on a slow host. The machine's serial console said the same.
 
 ## Who this is for, and what it is not
 
@@ -27,7 +27,7 @@ It only reads. It uses three calls of virtax's host module (`regions`, `read`, `
 
 | Command | Answer |
 |---|---|
-| `plainsight ps MACHINE` | Its processes, with command lines, the ids they have in their own pid namespace, and threads with `--threads` |
+| `plainsight ps MACHINE` | Its processes, with command lines, the ids they have in their own pid namespace, and threads with `--threads`. `--no-kernel` leaves out the kernel's own threads and says how many |
 | `plainsight ss MACHINE` | Its listening TCP and bound UDP sockets in every network namespace, and which processes have them open |
 | `plainsight lsmod MACHINE` | Its kernel's modules |
 | `plainsight capture MACHINE` | Captures a point with `vx`, and keeps a manifest of what was inside at that moment |
@@ -66,7 +66,7 @@ Finding a Linux kernel's symbols and types in a memory image, without debug symb
 
 What is specific to virtax:
 
-- **Families of forks.** The host module's `holds` says which pages are a fork's own. `family` reads eight forks and says how each differs from their point, reading about 100–140 pages of each fork's own layer where a whole reading takes 400–470.
+- **Families of forks.** The host module's `holds` says which pages are a fork's own. `family` reads eight forks and says how each differs from their point, reading about 100–140 pages of each fork's own layer where a whole reading takes 290–470.
 - **Points.** `capture` keeps a manifest with a point, so `show` can say what is inside without starting it.
 - **`efi` machines on a live worker.** There is no agent in them and `vx machine exec` is refused. Plainsight reads them while they run.
 - **virtax's own guest kernel**, which has no BTF, so a tool that depends on BTF cannot describe it.
@@ -163,6 +163,10 @@ In none of the 180 answers was a process missing that had been there all along. 
 - A fork that was captured, hibernated or moved since is read whole.
 - Pages that the host has moved out of memory have not been tested. That `read` does not bring them back is from reading the module's source only.
 - Hibernated machines cannot be read.
+
+## Met on the way
+
+A problem in virtax itself, seen three times and not reproduced on purpose: [docs/virtax-bugs.md](docs/virtax-bugs.md).
 
 ## Licence
 
