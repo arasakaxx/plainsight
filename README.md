@@ -39,14 +39,17 @@ It only reads. It uses three calls of virtax's host module (`regions`, `read`, `
 
 ## How to run it
 
-It needs a worker with **virtax 0.1.21** on x86-64, `vx` signed in, `sudo`, and Rust.
+It needs a worker with **virtax 0.1.21** on x86-64, `vx` signed in on that worker (`vx login`, or `VIRTAX_API_KEY`), the right to use `sudo`, Rust through `rustup`, and a C compiler. In the folder of this repository:
 
 ```
 rustup target add x86_64-unknown-linux-musl
 cargo build --release --target x86_64-unknown-linux-musl
 cd target/x86_64-unknown-linux-musl/release
+vx machine list
 ./plainsight ps MACHINE
 ```
+
+MACHINE is an id or a name from that list, of a machine that runs on this worker. These steps were followed from a fresh clone by a new user on the test host, with a `sudo` that asks for no password.
 
 You run `plainsight` as yourself. It starts `plainsight-broker`, which has to lie next to it, through `sudo`. The broker is the only part with root. It parses nothing that the guest wrote.
 

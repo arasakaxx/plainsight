@@ -93,8 +93,8 @@ impl Broker {
         let input = child.stdin.take();
         let mut output = BufReader::with_capacity(1 << 20, child.stdout.take().expect("it was piped"));
         let mut regions = Vec::new();
-        let count = u32::from_le_bytes(take(&mut output)?);
-        for _ in 0..count {
+        let first = take(&mut output).map_err(|_| Error::Source("plainsight-broker did not start: it has to lie next to plainsight, and you need to be allowed to run it with sudo".into()))?;
+        for _ in 0..u32::from_le_bytes(first) {
             let (name, own): ([u8; 64], [u8; 64]) = (take(&mut output)?, take(&mut output)?);
             regions.push(Region { name: text(&name), own: text(&own), size: u64::from_le_bytes(take(&mut output)?) });
         }
