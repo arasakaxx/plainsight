@@ -123,7 +123,14 @@ Longest stall seen by a busy program in the guest, median of 4 runs, in steps of
 
 ### What a capture with a manifest costs
 
-`evidence/capture-cost.sh`, the longest stall seen in the guest, median of 6 runs: `vx machine capture` alone 90 ms (60–590), `plainsight capture` **1,550 ms** (560–1,970). The reading is about 12 ms of that. The rest is that the machine stays paused from before the reading until after the capture, so that the manifest and the point are of the same moment. Most of it is the resume.
+`evidence/capture-cost.sh`, the longest stall seen by a busy program in the guest, 6 runs each, measured on two days:
+
+| | `vx machine capture` alone, median (range) | `plainsight capture`, median (range) |
+|---|---|---|
+| 25 December | 90 ms (60–590) | **1,550 ms** (560–1,970) |
+| 26 December | 785 ms (420–1,010) | 880 ms (660–1,160) |
+
+The two days do not agree, and why the capture alone took so much longer on the second is not known. The reading is 12–17 ms of it. The rest is that the machine stays paused from before the reading until after the capture, so that the manifest and the point are of the same moment. Most of that is the resume. Resuming without waiting for `vx` to confirm it made no difference (870 ms against 880 ms), so it is not done.
 
 ### Reading without a pause
 
@@ -132,8 +139,10 @@ Longest stall seen by a busy program in the guest, median of 4 runs, in steps of
 | In the guest | Vouched for | `DOUBT` |
 |---|---|---|
 | nothing changes | 30 | 0 |
-| a process started and ended every half second or slower | 30 | 0 |
+| a process started and ended, then half a second of sleep (5 times in the 2.2 s of the test) | 30 | 0 |
 | a shell starting processes as fast as it can | **6** | **24** |
+
+In the last row a reading took about 600 ms, against 15 ms when paused. That is this test host: whenever a guest is busy, a byte sent through a pipe and back on the worker takes 170–1,950 µs instead of 20, with no Plainsight involved. How `--live` does on a real worker has not been measured.
 
 In none of the 90 answers was a process missing that had been there all along. When the guest starts processes all the time, use the default, which pauses it.
 
