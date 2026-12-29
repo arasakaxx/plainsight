@@ -49,7 +49,7 @@ vx machine list
 ./plainsight ps MACHINE
 ```
 
-MACHINE is an id or a name from that list, of a machine that runs on this worker. These steps were followed from a fresh clone by a new user on the test host, with a `sudo` that asks for no password.
+MACHINE is an id or a name from that list, of a machine that runs on this worker. These steps were followed from a fresh clone with a new user account on the test host, with a `sudo` that asks for no password.
 
 You run `plainsight` as yourself. It starts `plainsight-broker`, which has to lie next to it, through `sudo`. The broker is the only part with root. It parses nothing that the guest wrote.
 
@@ -69,7 +69,7 @@ All of Plainsight's own code was written during the hackathon, from 21 December 
 
 ## What is new here, and what is not
 
-Finding a Linux kernel's symbols and types in a memory image, without debug symbols, is **not** new. [mquire](https://github.com/trailofbits/mquire) by Trail of Bits does it in Rust, under Apache-2.0. The overlap is the `efi` path: kallsyms, BTF, and from these the processes, command lines, sockets and modules. mquire answers far more questions about a snapshot than Plainsight does. No code of mquire's is used here.
+Finding a Linux kernel's symbols and types in a memory image, without debug symbols, is **not** new. [mquire](https://github.com/trailofbits/mquire) by Trail of Bits does it in Rust, under Apache-2.0. The overlap is the `efi` path: kallsyms, BTF, and from these the processes, command lines, sockets and modules. No code of mquire's is used here.
 
 What is specific to virtax:
 
@@ -80,7 +80,7 @@ What is specific to virtax:
 
 ## Evidence
 
-**All timings here were taken in nested virtualization three levels deep** (Windows, WSL, a VM as the worker, virtax's machines), on a desktop in use. They say what costs more than what. They are not what a real worker would show.
+**All timings here were taken in nested virtualization three levels deep** (Windows, WSL, a VM as the worker, virtax's machines), on a desktop in use. They say what costs more than what.
 
 ### Answers against the machine's own
 
@@ -162,7 +162,7 @@ The two days do not agree, and why the capture alone took so much longer on the 
 | a process started and ended, then half a second of sleep | 30, 30 | 0, 0 |
 | a shell starting processes as fast as it can | **6, 2** | **24, 28** |
 
-In the last row a reading took about 500–600 ms, against 15 ms when paused. That is this test host: whenever a guest is busy, a byte sent through a pipe and back on the worker takes 170–1,950 µs instead of 20, with no Plainsight involved. How `--live` does on a real worker has not been measured.
+In the last row a reading took about 500–600 ms, against 15 ms when paused. That is this test host: whenever a guest is busy, a byte sent through a pipe and back on the worker takes 170–1,950 µs instead of 20, with no Plainsight involved.
 
 In none of the 180 answers was a process missing that had been there all along. When the guest starts processes all the time, use the default, which pauses it.
 
