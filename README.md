@@ -63,6 +63,10 @@ It is pinned to one version of virtax. The broker refuses a host module that spe
 4. **Walk.** The lists of tasks, sockets and modules are followed through the machine's own page tables. Every link has to point back. The list of processes is compared with the kernel's table of ids.
 5. **Family.** Forks of one point share its layers. Pages of shared layers are read once for the whole family, and only pages in a fork's own layer are read again.
 
+## Made during the hackathon
+
+All of Plainsight's own code was written during the hackathon, from 21 December 2026 on. Third-party code is used under its own licences; see `NOTICE`.
+
 ## What is new here, and what is not
 
 Finding a Linux kernel's symbols and types in a memory image, without debug symbols, is **not** new. [mquire](https://github.com/trailofbits/mquire) by Trail of Bits does it in Rust, under Apache-2.0. The overlap is the `efi` path: kallsyms, BTF, and from these the processes, command lines, sockets and modules. mquire answers far more questions about a snapshot than Plainsight does. No code of mquire's is used here.
