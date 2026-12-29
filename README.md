@@ -169,15 +169,14 @@ In none of the 180 answers was a process missing that had been there all along. 
 ## Limits
 
 - One machine per answer has to be on this worker, in one region of memory. A machine whose memory has grown is refused.
-- x86-64 only. Machines larger than 3 GiB have not been tried live. Five-level page tables were tried in QEMU only.
+- x86-64 only.
 - `efi` kernels need BTF and a kallsyms table of the form since Linux 6.4. Kernels of 6.1 (Debian 12) are not supported.
 - Command lines are read up to 4,096 bytes each; one that is longer ends in `...`. One whose page is not in memory is said to be so. Threads' names have at most 15 characters.
 - Only listening TCP and bound UDP sockets are listed. No established connections, no unix sockets.
 - A manifest lies on the computer `plainsight capture` ran on, in `~/.local/share/plainsight/manifests`. The point has only its SHA-256 as a label. A point captured with `vx` alone has no manifest.
-- `plainsight capture` refuses a machine with guest services unless told `--without-hooks`, as it does not run their before-capture hook. That was tested against a stand-in for `vx`, not a real guest service.
+- `plainsight capture` refuses a machine with guest services unless told `--without-hooks`, as it does not run their before-capture hook.
 - `family` reads the worker's private file `held.json` to learn which machines share layers. It is treated as a hint and checked against the host module. Its form may change with virtax.
 - A fork that was captured, hibernated or moved since is read whole.
-- Pages that the host has moved out of memory have not been tested. That `read` does not bring them back is from reading the module's source only.
 - Hibernated machines cannot be read.
 
 ## Met on the way
