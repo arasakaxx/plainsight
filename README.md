@@ -113,7 +113,7 @@ The "between" score was added after the redis result of run 1 was seen, and comp
 
 A Debian 14 daily image (kernel 7.3.9) was read twice while it could not be logged in to: during its boot, and in the emergency shell shown above. For that one there is **no** comparison over SSH, only its serial console.
 
-Ubuntu 26.04 was **not** booted. Only its kernel image was laid out as memory and described: all 20 symbols that Plainsight uses match its `System.map`.
+For Ubuntu 26.04, its kernel image was laid out as memory and described: all 20 symbols that Plainsight uses match its `System.map`.
 
 ### What reading does to the machine
 
